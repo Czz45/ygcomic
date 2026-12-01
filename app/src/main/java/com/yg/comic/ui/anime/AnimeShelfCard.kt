@@ -21,8 +21,10 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.yg.comic.R
 import com.yg.comic.anime.AnimeShelfEntry
+import com.yg.comic.ui.ShelfReaderRoute
 import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -35,9 +37,19 @@ internal fun AnimeShelfCard(
     entry: AnimeShelfEntry,
     onOpen: () -> Unit,
     onLongPress: () -> Unit = {},
+    expansionRoute: ShelfReaderRoute.Anime? = null,
 ) {
+    // 325：书架番剧卡片也作为容器展开的源——与首页番剧/书架漫画共用同一套 Miuix Expansion，不另写动画。
+    val expansionModifier = if (expansionRoute != null) {
+        Modifier.navTransitionSource(
+            route = expansionRoute,
+            cornerRadius = 12.dp,
+            containerColor = MiuixTheme.colorScheme.surfaceVariant,
+            sourceKey = "shelf-anime-${entry.key}",
+        )
+    } else Modifier
     // 318：接上 Miuix Card 的长按重载（与漫画/文件夹一致），长按弹书架操作，不抢单击打开、不影响滚动。
-    Card(modifier = Modifier.fillMaxWidth(), onClick = onOpen, onLongPress = onLongPress) {
+    Card(modifier = Modifier.fillMaxWidth().then(expansionModifier), onClick = onOpen, onLongPress = onLongPress) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(
                 Modifier.fillMaxWidth().aspectRatio(0.72f).background(MiuixTheme.colorScheme.primaryContainer),

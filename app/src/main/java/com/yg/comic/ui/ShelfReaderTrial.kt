@@ -8,7 +8,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.SettingsStore
+import com.yg.comic.anime.AnimeShelfStore
+import com.yg.comic.ui.anime.AnimePane
 import com.yg.comic.ui.reader.ReaderScreen
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.nav.core.NavBackStack
 import top.yukonga.miuix.kmp.nav.core.NavDisplay
@@ -24,6 +27,7 @@ internal sealed interface ShelfReaderRoute : NavKey {
     @Serializable data object Shelf : ShelfReaderRoute
     @Serializable data class Book(val id: Long) : ShelfReaderRoute
     @Serializable data class NextBook(val id: Long) : ShelfReaderRoute
+    @Serializable data class Anime(val key: String) : ShelfReaderRoute
 }
 
 @Composable
@@ -32,9 +36,15 @@ internal fun ShelfReaderTrial(
     repo: BookRepository,
     store: SettingsStore,
     onOpenTtsSettings: () -> Unit,
+    animeShelf: AnimeShelfStore,
+    onOpenSources: () -> Unit,
+    onPlayerActiveChange: (Boolean) -> Unit,
     shelf: @Composable () -> Unit,
 ) {
     fun closeReader() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+    fun closeAnime() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
     fun openNext(id: Long) {
@@ -63,5 +73,18 @@ internal fun ShelfReaderTrial(
         entry<ShelfReaderRoute.Shelf> { shelf() }
         entry<ShelfReaderRoute.Book>(transition = NavTransitions.Expansion) { reader(it.id) }
         entry<ShelfReaderRoute.NextBook> { reader(it.id) }
+        entry<ShelfReaderRoute.Anime>(transition = NavTransitions.Expansion) { route ->
+            Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+                AnimePane(
+                    shelf = animeShelf,
+                    modifier = Modifier.fillMaxSize(),
+                    shelfKey = route.key,
+                    onReturnFromShelf = ::closeAnime,
+                    onOpenSources = onOpenSources,
+                    onPlayerActiveChange = onPlayerActiveChange,
+                    openDirectlyToPlay = true,
+                )
+            }
+        }
     }
 }

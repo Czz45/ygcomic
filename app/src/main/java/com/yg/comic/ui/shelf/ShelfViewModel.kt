@@ -95,6 +95,8 @@ class ShelfViewModel(
     fun setFolderSort(folderId: Long, mode: FolderSortMode) = viewModelScope.launch { store.setFolderSort(folderId, mode) }
     /** 316：打开书时记录 lastOpenedAt，供顶层「最近」排序。 */
     fun markOpened(id: Long) = viewModelScope.launch { repo.touchOpened(id) }
+    /** 325：打开动作期间冻结书架顺序——延迟更新 lastOpenedAt，避免点开的瞬间列表重排、卡片跳位。 */
+    fun markOpenedDeferred(id: Long) = viewModelScope.launch { kotlinx.coroutines.delay(450); repo.touchOpened(id) }
     fun toggleFavorite(id: Long, fav: Boolean) = viewModelScope.launch { repo.setFavorite(id, fav) }
     fun deleteBook(id: Long) = viewModelScope.launch { repo.deleteBook(id) }
 

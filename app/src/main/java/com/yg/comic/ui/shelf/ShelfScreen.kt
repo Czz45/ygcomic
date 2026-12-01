@@ -379,7 +379,7 @@ internal fun ShelfScreen(
                                             if (mergeMode) {
                                                 if (selected.contains(b.id)) selected.remove(b.id) else selected.add(b.id)
                                             } else if (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL) {
-                                                vm.markOpened(b.id) // 316：打开即记最近时间
+                                                vm.markOpenedDeferred(b.id) // 325：延迟记最近，避开打开瞬间的书架重排
                                                 if (expansionRoute != null) {
                                                     openReaderFromShelf?.invoke(expansionRoute)
                                                 } else if (activeLayer) {
@@ -408,6 +408,7 @@ internal fun ShelfScreen(
                                     slot.entry,
                                     onOpen = { onOpenAnime(slot.entry.key) },
                                     onLongPress = { longPressAnime = slot.entry },
+                                    expansionRoute = ShelfReaderRoute.Anime(slot.entry.key),
                                 )
                             }
                         }

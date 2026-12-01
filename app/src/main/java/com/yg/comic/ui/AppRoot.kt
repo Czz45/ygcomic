@@ -176,7 +176,7 @@ fun AppRoot(store: SettingsStore) {
                             animeShelf = animeShelf,
                             bottomClearance = shelfBottomClearance,
                             filterMenu = shelfFilter,
-                            onOpenAnime = { navController.navigate(AnimeShelfRoute(it)) { launchSingleTop = true } },
+                            onOpenAnime = { key -> shelfReaderStack?.let { if (it.size == 1) it.add(ShelfReaderRoute.Anime(key)) } },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@composable.takeIf { shelfReaderStack == null },
                             shelfBackEnabled = !shelfReaderOpen,
@@ -194,6 +194,9 @@ fun AppRoot(store: SettingsStore) {
                         repo = repo,
                         store = store,
                         onOpenTtsSettings = { navController.navigate("tts_settings") },
+                        animeShelf = animeShelf,
+                        onOpenSources = { navController.navigate("kazumi_sources") },
+                        onPlayerActiveChange = { animePlayerActive = it },
                         shelf = shelf,
                     )
                 }

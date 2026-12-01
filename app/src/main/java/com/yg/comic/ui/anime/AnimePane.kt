@@ -128,6 +128,7 @@ internal fun AnimePane(
     onReturnFromShelf: () -> Unit = {},
     onOpenSources: () -> Unit = {},
     onPlayerActiveChange: (Boolean) -> Unit = {},
+    openDirectlyToPlay: Boolean = false,
 ) {
     val app = LocalContext.current.applicationContext as Application
     val vm: AnimeViewModel = viewModel { AnimeViewModel(app) }
@@ -143,8 +144,11 @@ internal fun AnimePane(
         ((state.autoEnterPlay || state.probing) && state.subject != null && shelfKey == null)
     val reportPlayerActive by rememberUpdatedState(onPlayerActiveChange)
     DisposableEffect(Unit) { onDispose { reportPlayerActive(false) } }
+    // 325：从书架打开时把「最近」写入推迟 450ms，避开打开动作/转场期间的书架重排。
     LaunchedEffect(shelfKey) {
-        if (shelfKey != null) shelf.touchOpened(shelfKey) // 316：从书架打开即刷新「最近」时间
+        if (shelfKey != null) { kotlinx.coroutines.delay(450); shelf.touchOpened(shelfKey) }
+    }
+    LaunchedEffect(shelfKey) {
         vm.refreshHistory()
         if (shelfKey == null) vm.ensureCatalog()
         vm.refreshRules()
@@ -170,6 +174,12 @@ internal fun AnimePane(
     val show = state.show
     // 323：唯一真源——导航栈顶是不是 Play。路由在 = 在播放页（全屏、不露底栏、返回有效）。
     val animeStack = rememberNavBackStack<AnimeWatchRoute>(AnimeWatchRoute.Catalog)
+    // 325：从书架直接进入播放时，一开始就把 Play 压栈（跳过目录页），由外层 Miuix Expansion 做唯一的整页展开。
+    LaunchedEffect(openDirectlyToPlay, shelfKey) {
+        if (openDirectlyToPlay && shelfKey != null && animeStack.lastOrNull() !is AnimeWatchRoute.Play) {
+            animeStack.add(AnimeWatchRoute.Play(shelfKey))
+        }
+    }
     val playing = animeStack.lastOrNull() is AnimeWatchRoute.Play
     val watching = playing
     // 323：全屏态用 playing 驱动；退出收回动画期间用 leaving 兜住，避免底栏在收回途中提前闪回。
@@ -210,7 +220,7 @@ internal fun AnimePane(
     // 它会在 Expansion 正向动画没跑完时抽走 entry，正是"卡半截 + 返回失效"的元凶。
     // VM 侧取消播放时页面留在 Play 里显示加载/失败文案，由用户返回，状态始终自洽。
     LaunchedEffect(playerActive, state.subject?.id) {
-        if (playerActive) {
+        if (playerActive && !openDirectlyToPlay) {
             val id = state.subject?.id?.toString() ?: return@LaunchedEffect
             val route = AnimeWatchRoute.Play(id)
             val top = animeStack.lastOrNull()
@@ -327,7 +337,7 @@ internal fun AnimePane(
         }
             }
         }
-        entry<AnimeWatchRoute.Play>(transition = NavTransitions.Expansion) {
+        entry<AnimeWatchRoute.Play>(transition = if (openDirectlyToPlay) NavTransitions.None else NavTransitions.Expansion) {
             Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
                 AnimeWatchPane(
                     episode, state, vm, shelf, entries, Modifier,
