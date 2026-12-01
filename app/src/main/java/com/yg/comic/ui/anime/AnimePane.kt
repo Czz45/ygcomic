@@ -35,6 +35,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -227,7 +230,9 @@ internal fun AnimePane(
     ) {
         entry<AnimeWatchRoute.Catalog> {
             // 322：目录页自身铺主题面底色，作为 Expansion 源页与退出落点，保证首页不是黑底。
-            Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+            // 324：目录/剧集列表/加载页统一在这里吃系统栏 inset；下面的 Play entry 不吃 inset，从而播放页全屏铺满。
+            Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)
+                .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
         // 320 单层壳铁律：播放态时把底层真实首页/详情「完全移出组合」，场上只剩整页壳这一份内容节点。
         // 319 把底层一直留在组合里 → 壳从卡片放大/收回的过程中，壳四周露出的正是底层那层
         // （AniCh 点番先进详情，露出来的就是番剧详情）→ 用户看到的"残留页面"。

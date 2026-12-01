@@ -352,10 +352,11 @@ internal fun HomeScreen(
     }
 
     Scaffold { _ ->
-        Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
             // 顶部横条分类 Tab：小说/听书/漫画/短剧/番剧，选中态高亮 + 下划线指示。
-            // 304：番剧进入播放态时隐藏整条顶栏，播放页上方只剩状态栏避让。
-            if (!animePlayerActive) {
+            // 324：番剧 tab 的 AnimePane 改由外层全屏渲染，这里的顶栏 Tab 只管其它分类。
+            if (!animePlayerActive && selectedHomeTab != 4) {
                 ContentTypeTabs(homeTabs, homeTabs.getOrElse(selectedHomeTab) { homeTabs.first() }, onSelect = { onHomeTabChange(homeTabs.indexOf(it)) })
             }
 
@@ -1039,11 +1040,7 @@ internal fun HomeScreen(
                         }
                     }
                 }
-            } else if (selectedHomeTab == 4) {
-                AnimePane(shelf = animeShelf, modifier = Modifier.fillMaxWidth().weight(1f),
-                    onOpenSources = { nav.navigate("kazumi_sources") },
-                    onPlayerActiveChange = onPlayerActiveChange)
-            } else {
+            } else if (selectedHomeTab != 4) {
                 // 其余未接入的首页分类保留占位页。
                 Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1070,6 +1067,24 @@ internal fun HomeScreen(
                 }
             }
         } // end Column
+
+        // 324：番剧 tab 的 AnimePane 作为全屏层，脱离顶栏 Tab 的 Column 布局——
+        // 播放页在 NavDisplay 内全屏铺满（含状态栏/导航栏），且不改变其它分类 tab 的布局高度，
+        // 转场时背后的番剧目录保持原位不重排、不露黑边。
+        if (selectedHomeTab == 4) {
+            AnimePane(
+                shelf = animeShelf,
+                modifier = Modifier.fillMaxSize(),
+                onOpenSources = { nav.navigate("kazumi_sources") },
+                onPlayerActiveChange = onPlayerActiveChange,
+            )
+            if (!animePlayerActive) {
+                Box(Modifier.windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    ContentTypeTabs(homeTabs, homeTabs.getOrElse(selectedHomeTab) { homeTabs.first() }, onSelect = { onHomeTabChange(homeTabs.indexOf(it)) })
+                }
+            }
+        }
+        } // end Box
 
         // 书源抽屉：两级钻取（先分组列表→点进某组看该组源）+ 搜索模式跨全部源，
         // 全部用 LazyColumn 只渲染可视项 + 边下滑放开条数，2000+ 源也不卡。

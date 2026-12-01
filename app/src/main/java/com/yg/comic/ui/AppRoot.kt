@@ -158,10 +158,9 @@ fun AppRoot(store: SettingsStore) {
             popExitTransition = { popExitNav() },
         ) {
             composable(Tab.Home.route) {
-                // 306：番剧播放态整块黑底——状态栏避让区与播放器融为一体，上方不留白条。
-                Box(Modifier.fillMaxSize()
-                    .background(if (animePlayerActive) Color.Black else Color.Transparent)
-                    .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                // 324：inset 由 HomeScreen 内部按页面/播放态自行处理；外层不再二次 inset，也不再铺黑色
+                // （黑色背景会在转场时露出上下黑边，正是"背景乱变"的来源之一）。
+                Box(Modifier.fillMaxSize()) {
                     HomeScreen(navController, repo, animeShelf,
                     animePlayerActive = animePlayerActive,
                     onPlayerActiveChange = { animePlayerActive = it })
@@ -228,18 +227,14 @@ fun AppRoot(store: SettingsStore) {
             }
             composable<AnimeShelfRoute> { entry ->
                 val route = entry.toRoute<AnimeShelfRoute>()
-                // 306：书架进入的播放页同样整块黑底，状态栏避让区不留白条。
-                Box(Modifier.fillMaxSize()
-                    .background(if (animePlayerActive) Color.Black else Color.Transparent)
-                    .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
-                    AnimePane(
-                        shelf = animeShelf,
-                        modifier = Modifier.fillMaxSize(),
-                        shelfKey = route.showKey,
-                        onReturnFromShelf = { navController.popBackStack() },
-                        onPlayerActiveChange = { animePlayerActive = it },
-                    )
-                }
+                // 324：AnimePane 内部对目录/加载内容自行加 inset，播放页全屏铺满；外层不再二次 inset/黑底。
+                AnimePane(
+                    shelf = animeShelf,
+                    modifier = Modifier.fillMaxSize(),
+                    shelfKey = route.showKey,
+                    onReturnFromShelf = { navController.popBackStack() },
+                    onPlayerActiveChange = { animePlayerActive = it },
+                )
             }
             composable("import") { ImportScreen(repo, onBack = { navController.popBackStack() }) }
             composable(
