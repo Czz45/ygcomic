@@ -101,6 +101,8 @@ import com.yg.comic.anime.animeLineChips
 import com.yg.comic.anime.animeForceCatalogUnderPlayer
 import com.yg.comic.anime.animeFullscreenActive
 import com.yg.comic.anime.animeBackEnabled
+import com.yg.comic.anime.animeStartInPlay
+import com.yg.comic.anime.animeShowsShelfIntermediate
 import com.yg.comic.anime.highlightKeyForPlayingSource
 import com.yg.comic.anime.highlightedSourceKey
 import com.yg.comic.anime.onEpisodeRoad
@@ -174,13 +176,15 @@ internal fun AnimePane(
     val show = state.show
     // 323：唯一真源——导航栈顶是不是 Play。路由在 = 在播放页（全屏、不露底栏、返回有效）。
     val animeStack = rememberNavBackStack<AnimeWatchRoute>(AnimeWatchRoute.Catalog)
-    // 325：从书架直接进入播放时，一开始就把 Play 压栈（跳过目录页），由外层 Miuix Expansion 做唯一的整页展开。
+    // 325/327：从书架直接进入播放时，第一帧就要算"在播放页"，否则会先闪一帧书架剧集列表（=用户看到的"有概率进详情页"）。
+    // bootPlaying 让 playing 从首次组合即为 true；Play 路由仍由下面 effect 压入栈，保证退出能 pop 回目录、不留空栈。
+    var bootPlaying by remember(openDirectlyToPlay, shelfKey) { mutableStateOf(animeStartInPlay(openDirectlyToPlay, shelfKey)) }
     LaunchedEffect(openDirectlyToPlay, shelfKey) {
         if (openDirectlyToPlay && shelfKey != null && animeStack.lastOrNull() !is AnimeWatchRoute.Play) {
             animeStack.add(AnimeWatchRoute.Play(shelfKey))
         }
     }
-    val playing = animeStack.lastOrNull() is AnimeWatchRoute.Play
+    val playing = bootPlaying || animeStack.lastOrNull() is AnimeWatchRoute.Play
     val watching = playing
     // 323：全屏态用 playing 驱动；退出收回动画期间用 leaving 兜住，避免底栏在收回途中提前闪回。
     var leaving by remember { mutableStateOf(false) }
@@ -200,6 +204,7 @@ internal fun AnimePane(
             leaving = true
             animeStack.removeAt(animeStack.lastIndex)
         }
+        bootPlaying = false
         when {
             episode != null -> if (shelfKey == null) vm.dismissSubject() else onReturnFromShelf()
             state.subject?.isAniCh == true -> vm.dismissSubject()
@@ -277,7 +282,8 @@ internal fun AnimePane(
             }
         }
         // 1) 非播放的中间页（剧集列表 / 书架加载）叠在首页之上；播放时隐藏，避免挡住整页壳。
-        if (!watching) {
+        // 327：书架直达播放时绝不再渲染剧集列表/加载页——否则会闪出"详情页"（有概率落进去的元凶）。
+        if (animeShowsShelfIntermediate(playing, openDirectlyToPlay)) {
             when {
                 show != null && (state.subject == null || shelfKey != null) -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),

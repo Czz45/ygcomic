@@ -291,3 +291,29 @@ internal fun animeFullscreenActive(playing: Boolean, leaving: Boolean): Boolean 
 /** 323：返回是否可用——在播放页时永远可用，不依赖 subject/episode 是否已清空。 */
 internal fun animeBackEnabled(playing: Boolean, hasSubject: Boolean, hasShow: Boolean, hasShelf: Boolean): Boolean =
     playing || hasSubject || hasShow || hasShelf
+
+/**
+ * 327：从书架直达播放时，第一帧就要算"在播放页"——否则会先闪一帧书架剧集列表（=用户看到的"有概率进详情页"）。
+ * 只有同时满足「直达播放 + 有 shelfKey」才算，首页/目录进入(false) 不受影响。
+ */
+internal fun animeStartInPlay(openDirectlyToPlay: Boolean, shelfKey: String?): Boolean =
+    openDirectlyToPlay && shelfKey != null
+
+/**
+ * 327：中间页（书架的剧集列表 / 加载页）是否可渲染。
+ * 书架直达播放时永远不渲染——即便播放瞬时为 false（首帧/加载/失败），也只留在播放页的加载/重试态。
+ */
+internal fun animeShowsShelfIntermediate(watching: Boolean, openDirectlyToPlay: Boolean): Boolean =
+    !watching && !openDirectlyToPlay
+
+/**
+ * 327：书架续播选集的统一规则——先按 episodeKey 精确匹配，再按集号兜底，最后回落第一集。
+ * 保证"续播记录缺失 / 指向已下架的集"时都从第一集开始播，而不是停回剧集列表或详情页。
+ */
+internal fun animePickResumeKey(episodes: List<AnimeEpisode>, savedKey: String?, savedNumber: Int?): String? {
+    if (episodes.isEmpty()) return null
+    val byKey = savedKey?.let { k -> episodes.firstOrNull { it.key == k } }
+    val byNumber = if (byKey == null && savedNumber != null && savedNumber > 0)
+        episodes.firstOrNull { it.number == savedNumber } else null
+    return (byKey ?: byNumber ?: episodes.first()).key
+}

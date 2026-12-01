@@ -658,9 +658,10 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
             val show = buildAniChShow(key, entry?.title ?: "AniCh", entry?.season ?: 1, anichId)
             closePlayback(trace)
             _state.update { it.copy(show = show, subject = null, problem = null) }
-            val target = show.episodes.firstOrNull { it.key == entry?.episodeKey }
-                ?: entry?.episodeNumber?.takeIf { it > 0 }?.let { number -> show.episodes.firstOrNull { it.number == number } }
-                ?: show.episodes.firstOrNull()
+            // 327：统一按"key→集号→第一集"选续播集，缺失/失效都落到第一集，绝不回退到列表/详情。
+            val target = animePickResumeKey(show.episodes, entry?.episodeKey, entry?.episodeNumber)?.let { k ->
+                show.episodes.firstOrNull { it.key == k }
+            }
             if (target != null) {
                 playAt(target, entry?.positionMs?.takeIf { it > 0 }, trace, entry?.sourceId)
             }
