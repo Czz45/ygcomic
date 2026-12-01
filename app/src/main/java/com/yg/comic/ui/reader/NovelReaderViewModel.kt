@@ -178,6 +178,9 @@ class NovelReaderViewModel(
     private val netLoadedRaw = ConcurrentHashMap<Int, String>()
     /** 缓冲代次：快速翻章时丢弃过期加载结果，避免旧窗口覆盖新窗口 */
     @Volatile private var netLoadGen = 0
+    // 331：后台预抓把原文写进 netLoaded 后置脏；整批结束或用户切到该章时才重建一次 rawText，
+    // 避免"每抓一章 rebuildNetRaw → 屏幕 remember 每次重排当前章十几次"的进书卡顿。
+    @Volatile private var netRawDirty = false
     /** 当前窗口中心章（saveProgress 检测翻章用，-1 表示未初始化） */
     @Volatile private var lastCenter = -1
     /** 窗口大小：当前章 + 后 19 章 */
@@ -1042,6 +1045,7 @@ class NovelReaderViewModel(
 
         // 唯一出口：从原文按当前规则净化生成展示文本
         netLoaded[index] = purifyRawText(netLoadedRaw[index] ?: return false, entry.title)
+        netRawDirty = true
         return true
     }
 
@@ -1111,6 +1115,7 @@ class NovelReaderViewModel(
             if (v.isBlank()) "" else canonical[com.yg.comic.source.SourceRepository.volumeKey(v)] ?: v
         }
         rebuildTocDisplay()
+        netRawDirty = false
     }
 
     /** 展示序翻章：返回 from 沿 step 方向最近的可读章号；没有了返回 -1。卷标题不占落点。 */
@@ -1337,14 +1342,38 @@ class NovelReaderViewModel(
             var done = 0
             for (i in targets) {
                 if (gen != netLoadGen) return@launch   // 过期窗口，丢弃
+                // 331：后台只抓取填缓存，不再每章 rebuildNetRaw。
                 fetchChapterIntoCache(i)
                 done++
-                if (gen == netLoadGen) {
-                    _netStatus.value = "已缓冲 $done/${targets.size} 章…"
-                    rebuildNetRaw()
-                }
+                if (gen == netLoadGen) _netStatus.value = "已缓冲 $done/${targets.size} 章…"
             }
-            if (gen == netLoadGen) _netStatus.value = ""
+            // 整批结束最多重建一次，把预抓的正文一次性并进 rawText。
+            if (gen == netLoadGen) {
+                rebuildNetRaw()
+                _netStatus.value = ""
+            }
+        }
+    }
+
+    /**
+     * 331：用户真正切到某一章时按需把该章正文补进 rawText。
+     * 后台预抓只填缓存不逐章重建（见 ensureWindow），所以：
+     * - 该章还没抓过 → 现在抓，抓完重建一次；
+     * - 该章已被预抓进 netLoaded 但 rawText 还没反映（整批未结束）→ 立即重建一次。
+     * 已加载且 rawText 是最新的，直接跳过，不产生任何重排。
+     */
+    fun onChapterShown(index: Int) {
+        if (netToc.isEmpty()) return
+        val i = index.coerceIn(0, netToc.lastIndex)
+        if (netToc[i].isVolume) return
+        val loaded = netLoaded.containsKey(i)
+        if (!novelShouldRebuildOnChapterShown(loaded, netRawDirty)) return
+        if (!loaded) {
+            viewModelScope.launch(Dispatchers.IO) {
+                if (fetchChapterIntoCache(i)) rebuildNetRaw()
+            }
+        } else {
+            rebuildNetRaw()
         }
     }
 
@@ -1485,3 +1514,10 @@ class NovelReaderViewModel(
         super.onCleared()
     }
 }
+
+/**
+ * 331：切章时是否需要重建 rawText。
+ * 该章未加载（必须现抓）或 rawText 已被后台预抓弄脏（需并入）→ 需要；否则无需任何重排。
+ */
+internal fun novelShouldRebuildOnChapterShown(loaded: Boolean, rawDirty: Boolean): Boolean =
+    !loaded || rawDirty

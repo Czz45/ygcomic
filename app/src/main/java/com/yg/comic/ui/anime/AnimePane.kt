@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -495,7 +496,9 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
     // 避免整页 verticalScroll 把播放器一起滚出屏幕。
     // 315：最外层改用 Box，好让「封面飞行」覆盖层能画在这一层之上（单层壳：整页只有这一份飞行节点）。
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
-        Column(Modifier.fillMaxSize()) {
+        // 331：宽屏（平板/横屏手机）番剧播放页改左右两栏：左 16:9 播放器、右滚动内容；手机单列不变。
+        val wideWatch = animeUsesWideTwoColumn(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)
+        val playerArea: @Composable () -> Unit = {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             // 312：番剧封面做一层压暗的模糊大图当背景（模糊只在换封面时算一次并缓存），替掉纯黑。
             AnimePlayerBackdrop(cover = cover, modifier = Modifier.matchParentSize())
@@ -528,8 +531,9 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
                     modifier = Modifier.size(18.dp))
             }
         }
-
-        Column(Modifier.weight(1f).background(AnimeWatchStyle.Background)
+        }
+        val watchContent: @Composable (Modifier) -> Unit = { contentModifier ->
+        Column(contentModifier.background(AnimeWatchStyle.Background)
             .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // 状态提示常在（失败/解析中消息不能被折叠藏掉）。
@@ -663,6 +667,17 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
                 }
             }
         }
+        }
+        if (wideWatch) {
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.weight(ANIME_WIDE_PLAYER_WEIGHT).fillMaxHeight()) { playerArea() }
+                watchContent(Modifier.weight(ANIME_WIDE_CONTENT_WEIGHT).fillMaxHeight())
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                playerArea()
+                watchContent(Modifier.weight(1f))
+            }
         }
 
     }

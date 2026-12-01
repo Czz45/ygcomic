@@ -439,6 +439,10 @@ private fun NovelReaderContent(
     LaunchedEffect(vm, currentChapterIndex) {
         vm.onAloudChapterChanged(currentChapterIndex)
     }
+    // 331：后台预抓不再逐章重建 rawText，用户真正切到未展开的章时按需补正文（最多重排这一次）。
+    LaunchedEffect(vm, currentChapterIndex) {
+        vm.onChapterShown(currentChapterIndex)
+    }
     // 当前章分页（仅这一章，秒出）
     val pages: List<NovelPage> = remember(rawText, chapters, currentChapterIndex, layoutSpec, measureBlock) {
         if (!settingsLoaded || rawText.isBlank() || chapters.isEmpty()) emptyList()

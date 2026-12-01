@@ -37,3 +37,11 @@ internal fun animeExitReturnsToShelf(openDirectlyToPlay: Boolean, shelfKey: Stri
  */
 internal fun animeDirectEarlyReturn(openDirectlyToPlay: Boolean, shelfKey: String?): Boolean =
     openDirectlyToPlay && shelfKey != null
+
+/**
+ * 331：番剧播放页宽屏是否走左右两栏（左 16:9 播放器 / 右可滚信息）。断点沿用 600dp。
+ */
+internal const val ANIME_WIDE_MIN_DP = 600
+internal const val ANIME_WIDE_PLAYER_WEIGHT = 0.6f
+internal const val ANIME_WIDE_CONTENT_WEIGHT = 0.4f
+internal fun animeUsesWideTwoColumn(widthDp: Int): Boolean = widthDp >= ANIME_WIDE_MIN_DP
