@@ -167,10 +167,16 @@ internal fun AnimeVideo(attempt: AnimeAttempt, vm: AnimeViewModel, title: String
             }
         }
 
+        // 331：播放时保持亮屏（仅实际播放时亮，暂停/结束/离开即熄灭，不做全局常亮）。
+        val keepOnView = LocalView.current
         DisposableEffect(lifecycle, attempt) {
             val player = ExoPlayer.Builder(ctx).build()
             val active = AnimeVideoClient(player)
             val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    keepOnView.keepScreenOn = isPlaying
+                }
+
                 override fun onRenderedFirstFrame() {
                     if (active.rendered) return
                     val position = player.currentPosition
@@ -254,6 +260,7 @@ internal fun AnimeVideo(attempt: AnimeAttempt, vm: AnimeViewModel, title: String
                 vm.fail(attempt.token, -1)
             }
             onDispose {
+                keepOnView.keepScreenOn = false
                 lifecycle.removeObserver(lifecycleObserver)
                 player.removeListener(listener)
                 vm.detach(attempt.token, player.currentPosition)
