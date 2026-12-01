@@ -40,6 +40,13 @@ object UpdateManager {
             "https://cdn.jsdelivr.net/gh/Czz45/ygcomic@main/$file?t=$ts",
         )
     }
+    // 332：GitHub API 也走国内镜像兜底——把原始 github API 地址套到各代理前缀后面。
+    private fun mirrorWrapped(origin: String): List<String> = listOf(
+        origin,
+        "https://gh-proxy.com/$origin",
+        "https://ghfast.top/$origin",
+        "https://ghproxy.net/$origin",
+    )
     // 单渠道超时收紧到 6s：并发下最慢也就 6s，不再叠加到几十秒。
     private const val CHECK_TIMEOUT = 6000
     private val json = Json { ignoreUnknownKeys = true }
@@ -129,10 +136,15 @@ object UpdateManager {
     suspend fun checkLatest(beta: Boolean = false): Release? = withContext(Dispatchers.IO) {
         data class Source(val label: String, val fetch: suspend () -> Release?)
         val sources = mutableListOf<Source>()
-        sources += if (beta) {
-            Source("GitHub 官方(含测试版)") { parseReleaseList(get(API_LIST_URL, CHECK_TIMEOUT)) }
-        } else {
-            Source("GitHub 官方") { parseRelease(get(API_URL, CHECK_TIMEOUT)) }
+        // 332：GitHub API 直连 + gh-proxy/ghfast/ghproxy 镜像兜底（API 不可达时也能拿到版本）。
+        val apiBase = if (beta) API_LIST_URL else API_URL
+        mirrorWrapped(apiBase).forEachIndexed { i, url ->
+            val tag = if (i == 0) "" else "镜像$i"
+            val label = if (beta) "GitHub API(含测试版)$tag" else "GitHub API$tag"
+            sources += Source(label) {
+                val text = get(url, CHECK_TIMEOUT)
+                if (beta) parseReleaseList(text) else parseRelease(text)
+            }
         }
         manifestUrls(beta).forEachIndexed { i, url ->
             sources += Source("清单${i + 1}") { parseManifest(get(url, CHECK_TIMEOUT)) }

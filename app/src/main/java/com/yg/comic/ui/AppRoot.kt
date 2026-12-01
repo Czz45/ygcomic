@@ -139,6 +139,8 @@ fun AppRoot(store: SettingsStore) {
         contentWindowInsets = WindowInsets(0),
     ) { _ ->
         Box(Modifier.fillMaxSize()) {
+        // 332：启动自动检查更新（发现新版本弹全局窗口）。挂在这里不影响主内容与导航。
+        StartupUpdateGate(store)
         // 封面展开共享元素转场：书架封面 → 阅读页，用 sharedBounds 做 container transform。
         // NavHost 必须是 SharedTransitionLayout 的内容，两个 scope 才能跨页面配对。
         SharedTransitionLayout(
@@ -279,7 +281,10 @@ fun AppRoot(store: SettingsStore) {
                     com.yg.comic.ui.source.BookSourceScreen(
                         repo = repo,
                         onBack = { navController.popBackStack() },
-                        onOpenShelf = { navController.navigate(Tab.Shelf.route) { launchSingleTop = true } },
+                        onOpenShelf = {
+                            shelfVm.gridIndex = 0; shelfVm.gridOffset = 0
+                            navController.navigate(Tab.Shelf.route) { launchSingleTop = true }
+                        },
                         openKazumi = true,
                     )
                 }
@@ -290,6 +295,7 @@ fun AppRoot(store: SettingsStore) {
                         repo = repo,
                         onBack = { navController.popBackStack() },
                         onOpenShelf = {
+                            shelfVm.gridIndex = 0; shelfVm.gridOffset = 0
                             navController.navigate(Tab.Shelf.route) {
                                 popUpTo(Tab.Home.route) { inclusive = false }
                                 launchSingleTop = true
@@ -334,6 +340,10 @@ fun AppRoot(store: SettingsStore) {
                     backdrop = pageBackdrop.takeIf { capturePages },
                     onSelect = { tab ->
                         if (showTabs && !shelfFilter.show) {
+                            // 332：从别的 tab 首次进入书架时，把上次残留的网格滚动位置清零，
+                            // 让书架首屏从顶部开始；阅读器往返不经过这里（currentRoute 恒为 Tab.Shelf），
+                            // 所以仍能靠 ShelfViewModel 里保存的位置恢复。
+                            if (tab == Tab.Shelf) { shelfVm.gridIndex = 0; shelfVm.gridOffset = 0 }
                             navController.navigate(tab.route) {
                                 popUpTo(Tab.Home.route) { inclusive = false }
                                 launchSingleTop = true

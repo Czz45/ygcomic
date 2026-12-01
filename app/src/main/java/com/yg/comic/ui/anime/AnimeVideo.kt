@@ -139,7 +139,14 @@ private class AnimeVideoClient(val player: ExoPlayer) {
 }
 
 @Composable
-internal fun AnimeVideo(attempt: AnimeAttempt, vm: AnimeViewModel, title: String, onNext: (() -> Unit)? = null) =
+internal fun AnimeVideo(
+    attempt: AnimeAttempt,
+    vm: AnimeViewModel,
+    title: String,
+    onNext: (() -> Unit)? = null,
+    fill: Boolean = false,
+    fullscreenRequestKey: Int = 0,
+) =
     key(attempt.token) {
         val uiContext = LocalContext.current
         val ctx = uiContext.applicationContext
@@ -324,6 +331,10 @@ internal fun AnimeVideo(attempt: AnimeAttempt, vm: AnimeViewModel, title: String
         }
 
         var fullscreen by remember { mutableStateOf(false) }
+        // 332：宽屏左栏边缘的"全屏"按钮通过递增 key 请求全屏，不改变/重建 ExoPlayer 实例。
+        LaunchedEffect(fullscreenRequestKey) {
+            if (fullscreenRequestKey != 0) fullscreen = true
+        }
         var locked by remember { mutableStateOf(false) }
         var skipHint by remember { mutableStateOf<Long?>(null) }
         // 308：进播放自动横屏全屏（默认关，设置里可开）
@@ -331,7 +342,8 @@ internal fun AnimeVideo(attempt: AnimeAttempt, vm: AnimeViewModel, title: String
             if (client != null && latestSettings.autoFullscreen) fullscreen = true
         }
         val active = client
-        val inline = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        // 332：宽屏左栏要铺满左栏（黑底+画面居中留黑边），普通竖屏仍保持 16:9。
+        val inline = if (fill) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
         if (active == null || fullscreen) {
             Box(inline.background(Color.Black))
         } else {

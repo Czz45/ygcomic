@@ -35,6 +35,8 @@ class SettingsStore(private val context: Context) {
         val AUTO_SORT_ENABLED = booleanPreferencesKey("auto_sort_enabled")
     // 更新通道：false（默认）= 只检测正式版；true = 也检测测试版（prerelease）
     val BETA_CHANNEL = booleanPreferencesKey("beta_channel")
+    // 332：用户点过"稍后"的版本号，避免同一版本每次启动都自动弹更新窗
+    val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
         // 漫画超分
         val SR_ENABLED = booleanPreferencesKey("sr_enabled")
         val SR_MODEL = stringPreferencesKey("sr_model")
@@ -309,6 +311,10 @@ class SettingsStore(private val context: Context) {
     /** 测试版更新通道，默认关闭：关闭时只检测正式版，打开后连测试版（prerelease）一起检测。 */
     val betaChannel: Flow<Boolean> = context.dataStore.data.map { it[Keys.BETA_CHANNEL] ?: false }
     suspend fun setBetaChannel(v: Boolean) = context.dataStore.edit { it[Keys.BETA_CHANNEL] = v }
+
+    /** 332：已"稍后"忽略的更新版本号（同版本启动不再自动弹窗）。 */
+    val skippedUpdateVersion: Flow<String> = context.dataStore.data.map { it[Keys.SKIPPED_UPDATE_VERSION] ?: "" }
+    suspend fun setSkippedUpdateVersion(v: String) = context.dataStore.edit { it[Keys.SKIPPED_UPDATE_VERSION] = v }
 
     /** 漫画超分总开关，默认关闭（需用户主动开启并下载模型）。作用于所有漫画类型：网络 / 本地图片 / PDF 漫画。 */
     val srEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.SR_ENABLED] ?: false }

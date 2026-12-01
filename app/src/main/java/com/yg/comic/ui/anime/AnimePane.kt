@@ -11,6 +11,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,6 +54,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
@@ -60,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -188,6 +194,81 @@ internal fun AnimePane(
         BackHandler { onReturnFromShelf() }
         Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
             AnimeWatchPane(episode, state, vm, shelf, entries, Modifier, onExit = { onReturnFromShelf() })
+        }
+        return
+    }
+    // ===== 332 平板视界：≥600dp 且非书架直达时，左侧番剧列表 / 右侧播放器+详情，默认单栏（仅列表）=====
+    // 点番剧/选集后自动变为双栏；返回上一级回到单栏。手机竖屏与书架直达路径走下面的 NavDisplay 原结构，不受影响。
+    val widePane = animeTabletTwoPane(
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp, shelfKey, openDirectlyToPlay,
+    )
+    if (widePane) {
+        val hasDetail = state.subject != null || episode != null
+        val playingWide = episode != null
+        val reportWide by rememberUpdatedState(onPlayerActiveChange)
+        DisposableEffect(playingWide) {
+            reportWide(playingWide)
+            onDispose { reportWide(false) }
+        }
+        BackHandler(enabled = true) {
+            when {
+                playingWide -> vm.dismissSubject()
+                state.subject != null -> vm.dismissSubject()
+                else -> vm.selectShow(null)
+            }
+        }
+        val tabletImport: () -> Unit = {
+            importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+        }
+        SharedTransitionLayout(Modifier.fillMaxSize()) {
+            val shared = this
+            Row(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+                Box(
+                    Modifier.fillMaxWidth(if (hasDetail) ANIME_TABLET_LIST_WEIGHT else 1f).fillMaxHeight()
+                        .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility),
+                ) {
+                    AnimatedContent(
+                        targetState = state.subject,
+                        modifier = Modifier.fillMaxSize(),
+                        contentKey = { it?.id ?: 0 },
+                        label = "tablet-anime-list",
+                    ) {
+                        val visibility = this
+                        catalogStateHolder.SaveableStateProvider("anime-catalog") {
+                            AnimeCatalogPane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility)
+                        }
+                    }
+                }
+                if (hasDetail) {
+                    Box(Modifier.weight(1f).fillMaxHeight().background(MiuixTheme.colorScheme.surface)) {
+                        if (episode != null) {
+                            AnimeWatchPane(episode, state, vm, shelf, entries, Modifier, onExit = { vm.dismissSubject() })
+                        } else {
+                            AnimatedContent(
+                                targetState = state.subject,
+                                modifier = Modifier.fillMaxSize(),
+                                contentKey = { it?.id ?: 0 },
+                                label = "tablet-anime-detail",
+                            ) { subj ->
+                                val visibility = this
+                                if (subj != null) {
+                                    catalogStateHolder.SaveableStateProvider("anime-detail:${subj.id}") {
+                                        AnimeSubjectPane(
+                                            subj, state, vm, shelf,
+                                            entries.any { it.key == state.detailChapters.selectedKey },
+                                            onOpenSources, Modifier.fillMaxSize(), shared, visibility,
+                                        )
+                                    }
+                                } else {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text("从左侧选择番剧开始播放", style = MiuixTheme.textStyles.body2)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         return
     }
@@ -496,10 +577,13 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
     // 避免整页 verticalScroll 把播放器一起滚出屏幕。
     // 315：最外层改用 Box，好让「封面飞行」覆盖层能画在这一层之上（单层壳：整页只有这一份飞行节点）。
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
-        // 331：宽屏（平板/横屏手机）番剧播放页改左右两栏：左 16:9 播放器、右滚动内容；手机单列不变。
+        // 331/332：宽屏（平板/横屏手机）番剧播放页左右两栏；手机单列不变。
+        // 332：左栏播放器铺满左栏黑底居中；右边缘加"收起/展开 + 全屏"玻璃按钮，切换只做尺寸/圆角动画、不重建播放器。
         val wideWatch = animeUsesWideTwoColumn(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)
-        val playerArea: @Composable () -> Unit = {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+        var watchContentExpanded by remember { mutableStateOf(true) }
+        var fsRequest by remember { mutableIntStateOf(0) }
+        val playerArea: @Composable (Boolean) -> Unit = { fill ->
+        Box(if (fill) Modifier.fillMaxSize().background(Color.Black) else Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             // 312：番剧封面做一层压暗的模糊大图当背景（模糊只在换封面时算一次并缓存），替掉纯黑。
             AnimePlayerBackdrop(cover = cover, modifier = Modifier.matchParentSize())
             // 313：加载/选源阶段（episode 还没就绪）也在同一个播放器壳里出占位，不再跳到另一张过渡页。
@@ -518,7 +602,7 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
                 // 308：把"下一集"告知播放器，播完自动连播用（同一线路内按顺序取下一集）
                 val nextEpisode = animeNextEpisodeIndex(episodes.indexOfFirst { it.key == episode.key }, episodes.size)
                     ?.let { episodes[it] }
-                AnimeVideo(attempt, vm, episode.showTitle, onNext = nextEpisode?.let { next -> { vm.play(next) } })
+                AnimeVideo(attempt, vm, episode.showTitle, onNext = nextEpisode?.let { next -> { vm.play(next) } }, fill = fill, fullscreenRequestKey = fsRequest)
             }
             // 306：返回不再回番剧详情，直接回来源页（首页目录 / 书架）。
             // 311：换成玻璃圆钮，播放器里只留这一枚，不抢画面。
@@ -669,13 +753,51 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
         }
         }
         if (wideWatch) {
+            // 左栏宽度比例 0.6(双栏) ↔ 1.0(单栏) 平滑动画；只改容器尺寸，AnimeVideo 复用同一 ExoPlayer。
+            val playerFraction by animateFloatAsState(
+                targetValue = if (watchContentExpanded) ANIME_WIDE_PLAYER_WEIGHT else 1f,
+                animationSpec = tween(320), label = "animeWidePlayerFrac",
+            )
+            val sideCorner by animateDpAsState(
+                targetValue = if (watchContentExpanded) 14.dp else 0.dp,
+                animationSpec = tween(320), label = "animeWidePlayerCorner",
+            )
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.weight(ANIME_WIDE_PLAYER_WEIGHT).fillMaxHeight()) { playerArea() }
-                watchContent(Modifier.weight(ANIME_WIDE_CONTENT_WEIGHT).fillMaxHeight())
+                Box(
+                    Modifier.fillMaxWidth(playerFraction).fillMaxHeight()
+                        .clip(RoundedCornerShape(topEnd = sideCorner, bottomEnd = sideCorner))
+                        .background(Color.Black),
+                ) {
+                    playerArea(true)
+                    Column(
+                        Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WatchGlassButton(
+                            contentDescription = if (watchContentExpanded) "收起详情" else "展开详情",
+                            onClick = { watchContentExpanded = !watchContentExpanded },
+                        ) {
+                            Icon(
+                                if (watchContentExpanded) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft,
+                                contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        WatchGlassButton(
+                            contentDescription = "全屏",
+                            onClick = { fsRequest++ },
+                        ) {
+                            Icon(Icons.Filled.Fullscreen, contentDescription = null, tint = Color.White,
+                                modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                if ((1f - playerFraction) > 0.001f) {
+                    watchContent(Modifier.weight(1f).fillMaxHeight())
+                }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                playerArea()
+                playerArea(false)
                 watchContent(Modifier.weight(1f))
             }
         }

@@ -45,3 +45,11 @@ internal const val ANIME_WIDE_MIN_DP = 600
 internal const val ANIME_WIDE_PLAYER_WEIGHT = 0.6f
 internal const val ANIME_WIDE_CONTENT_WEIGHT = 0.4f
 internal fun animeUsesWideTwoColumn(widthDp: Int): Boolean = widthDp >= ANIME_WIDE_MIN_DP
+
+/**
+ * 332 平板视界：番剧页在 ≥600dp 且非书架直达时，走"左侧番剧列表 / 右侧播放器+详情"双栏。
+ * 手机竖屏（<600dp）与书架直达播放走原单列 / 直达结构，不受影响。
+ */
+internal const val ANIME_TABLET_LIST_WEIGHT = 0.34f
+internal fun animeTabletTwoPane(widthDp: Int, shelfKey: String?, openDirectlyToPlay: Boolean): Boolean =
+    widthDp >= ANIME_WIDE_MIN_DP && shelfKey == null && !openDirectlyToPlay
