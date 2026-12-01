@@ -30,3 +30,10 @@ internal fun animeDirectFallbackShown(openDirectlyToPlay: Boolean, shelfKey: Str
 /** 328：退出是否需要无条件回书架（书架直达模式下即使一集都没加载也要能返回）。 */
 internal fun animeExitReturnsToShelf(openDirectlyToPlay: Boolean, shelfKey: String?, episodeLoaded: Boolean): Boolean =
     (openDirectlyToPlay && shelfKey != null) || (shelfKey != null && episodeLoaded)
+
+/**
+ * 329：书架直达播放是否走"单页直达"（直接渲染 AnimeWatchPane，完全不进内层 NavDisplay / 中间页）。
+ * 只要是从书架直达播放就必须为 true，与 episode 是否加载无关。
+ */
+internal fun animeDirectEarlyReturn(openDirectlyToPlay: Boolean, shelfKey: String?): Boolean =
+    openDirectlyToPlay && shelfKey != null

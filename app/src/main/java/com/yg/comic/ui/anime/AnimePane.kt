@@ -174,6 +174,22 @@ internal fun AnimePane(
     }
     val episode = state.episode
     val show = state.show
+    // 329：书架直达播放走"单页直达"结构——不经内层 NavDisplay、不渲染任何中间页/兜底页，
+    // 直接全屏渲染 AnimeWatchPane（自带"正在加载本集…"加载态），由外层 ShelfReaderTrial 的
+    // ShelfReaderRoute.Anime Expansion 负责整页展开；返回键与返回按钮统一直接回书架。
+    // 这样无论 episode 有没有加载出来，场上永远只有播放页这一份内容，绝不会出现
+    // "返回书架 / 正在读取番剧源…" 那个中间页，也不会白屏。
+    if (animeDirectEarlyReturn(openDirectlyToPlay, shelfKey)) {
+        DisposableEffect(Unit) {
+            reportPlayerActive(true)
+            onDispose { reportPlayerActive(false) }
+        }
+        BackHandler { onReturnFromShelf() }
+        Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+            AnimeWatchPane(episode, state, vm, shelf, entries, Modifier, onExit = { onReturnFromShelf() })
+        }
+        return
+    }
     // 323/328：唯一真源——导航栈顶是不是 Play。路由在 = 在播放页（全屏、不露底栏、返回有效）。
     // 328：书架直达模式在初始化栈时就带上 Play——第一帧栈顶即真实 Play，NavDisplay 直接渲染播放页加载态，
     // 不再有"空白 Catalog 帧"（327 白屏根因）。删掉 bootPlaying 首帧假播放态。
@@ -286,13 +302,7 @@ internal fun AnimePane(
         // 1) 非播放的中间页（剧集列表 / 书架加载）叠在首页之上；播放时隐藏，避免挡住整页壳。
         // 327：书架直达播放时绝不再渲染剧集列表/加载页——否则会闪出"详情页"（有概率落进去的元凶）。
         // 328：直达模式若意外落到 Catalog（top 非 Play，正常不该发生），画全屏加载+返回书架，绝不空白。
-        if (animeDirectFallbackShown(openDirectlyToPlay, shelfKey, playing)) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AnimeButton(stringResource(R.string.anime_return_shelf), onClick = onReturnFromShelf)
-                CircularProgressIndicator()
-                AnimeSummary(stringResource(R.string.anime_loading), announce = true)
-            }
-        } else if (animeShowsShelfIntermediate(playing, openDirectlyToPlay)) {
+        if (animeShowsShelfIntermediate(playing, openDirectlyToPlay)) {
             when {
                 show != null && (state.subject == null || shelfKey != null) -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
