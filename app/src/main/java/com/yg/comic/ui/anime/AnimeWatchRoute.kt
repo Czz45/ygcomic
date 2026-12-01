@@ -12,3 +12,21 @@ internal sealed interface AnimeWatchRoute : NavKey {
     @Serializable data object Catalog : AnimeWatchRoute
     @Serializable data class Play(val key: String) : AnimeWatchRoute
 }
+
+/**
+ * 328：导航初始栈。书架直达播放时把真实 Play 放进栈里，第一帧栈顶就是 Play，
+ * 避免 327 那种"首帧空 Catalog → 白屏"。
+ */
+internal fun animeInitialRouteStack(openDirectlyToPlay: Boolean, shelfKey: String?): List<AnimeWatchRoute> =
+    buildList {
+        add(AnimeWatchRoute.Catalog)
+        if (openDirectlyToPlay && shelfKey != null) add(AnimeWatchRoute.Play(shelfKey))
+    }
+
+/** 328：直达模式意外落到 Catalog（top 非 Play）时的兜底——必须渲染加载态+返回书架，不能空白。 */
+internal fun animeDirectFallbackShown(openDirectlyToPlay: Boolean, shelfKey: String?, playing: Boolean): Boolean =
+    openDirectlyToPlay && shelfKey != null && !playing
+
+/** 328：退出是否需要无条件回书架（书架直达模式下即使一集都没加载也要能返回）。 */
+internal fun animeExitReturnsToShelf(openDirectlyToPlay: Boolean, shelfKey: String?, episodeLoaded: Boolean): Boolean =
+    (openDirectlyToPlay && shelfKey != null) || (shelfKey != null && episodeLoaded)

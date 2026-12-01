@@ -174,17 +174,11 @@ internal fun AnimePane(
     }
     val episode = state.episode
     val show = state.show
-    // 323：唯一真源——导航栈顶是不是 Play。路由在 = 在播放页（全屏、不露底栏、返回有效）。
-    val animeStack = rememberNavBackStack<AnimeWatchRoute>(AnimeWatchRoute.Catalog)
-    // 325/327：从书架直接进入播放时，第一帧就要算"在播放页"，否则会先闪一帧书架剧集列表（=用户看到的"有概率进详情页"）。
-    // bootPlaying 让 playing 从首次组合即为 true；Play 路由仍由下面 effect 压入栈，保证退出能 pop 回目录、不留空栈。
-    var bootPlaying by remember(openDirectlyToPlay, shelfKey) { mutableStateOf(animeStartInPlay(openDirectlyToPlay, shelfKey)) }
-    LaunchedEffect(openDirectlyToPlay, shelfKey) {
-        if (openDirectlyToPlay && shelfKey != null && animeStack.lastOrNull() !is AnimeWatchRoute.Play) {
-            animeStack.add(AnimeWatchRoute.Play(shelfKey))
-        }
-    }
-    val playing = bootPlaying || animeStack.lastOrNull() is AnimeWatchRoute.Play
+    // 323/328：唯一真源——导航栈顶是不是 Play。路由在 = 在播放页（全屏、不露底栏、返回有效）。
+    // 328：书架直达模式在初始化栈时就带上 Play——第一帧栈顶即真实 Play，NavDisplay 直接渲染播放页加载态，
+    // 不再有"空白 Catalog 帧"（327 白屏根因）。删掉 bootPlaying 首帧假播放态。
+    val animeStack = rememberNavBackStack<AnimeWatchRoute>(*animeInitialRouteStack(openDirectlyToPlay, shelfKey).toTypedArray())
+    val playing = animeStack.lastOrNull() is AnimeWatchRoute.Play
     val watching = playing
     // 323：全屏态用 playing 驱动；退出收回动画期间用 leaving 兜住，避免底栏在收回途中提前闪回。
     var leaving by remember { mutableStateOf(false) }
@@ -198,13 +192,21 @@ internal fun AnimePane(
     // 321：退出播放页 = 让状态回到"非播放"，NavDisplay 顶层的 Play 路由随之弹出，
     // 由 Miuix NavTransitions.Expansion 反向把整页收回原卡片（不再手写壳、不手算矩形）。
     fun exitPlayer() {
-        // 323：统一出口——先显式把 Play 路由 pop（触发 Expansion 反向收回），再由 leaving 兜底保持全屏，
-        // 收回动画完再恢复底栏；不再让 playerActive 从外部自动抽路由。
+        // 328：书架直达模式——无条件回书架。先 pop Play（能触发收回就更平滑），
+        // 然后不管 episode/subject 是否已加载，都调 onReturnFromShelf()，绝不会因"还没加载"而卡住返回。
+        if (openDirectlyToPlay && shelfKey != null) {
+            if (animeStack.lastOrNull() is AnimeWatchRoute.Play) {
+                leaving = true
+                animeStack.removeAt(animeStack.lastIndex)
+            }
+            onReturnFromShelf()
+            return
+        }
+        // 普通首页/目录路径：保持 323 原逻辑。
         if (animeStack.lastOrNull() is AnimeWatchRoute.Play) {
             leaving = true
             animeStack.removeAt(animeStack.lastIndex)
         }
-        bootPlaying = false
         when {
             episode != null -> if (shelfKey == null) vm.dismissSubject() else onReturnFromShelf()
             state.subject?.isAniCh == true -> vm.dismissSubject()
@@ -283,7 +285,14 @@ internal fun AnimePane(
         }
         // 1) 非播放的中间页（剧集列表 / 书架加载）叠在首页之上；播放时隐藏，避免挡住整页壳。
         // 327：书架直达播放时绝不再渲染剧集列表/加载页——否则会闪出"详情页"（有概率落进去的元凶）。
-        if (animeShowsShelfIntermediate(playing, openDirectlyToPlay)) {
+        // 328：直达模式若意外落到 Catalog（top 非 Play，正常不该发生），画全屏加载+返回书架，绝不空白。
+        if (animeDirectFallbackShown(openDirectlyToPlay, shelfKey, playing)) {
+            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AnimeButton(stringResource(R.string.anime_return_shelf), onClick = onReturnFromShelf)
+                CircularProgressIndicator()
+                AnimeSummary(stringResource(R.string.anime_loading), announce = true)
+            }
+        } else if (animeShowsShelfIntermediate(playing, openDirectlyToPlay)) {
             when {
                 show != null && (state.subject == null || shelfKey != null) -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
