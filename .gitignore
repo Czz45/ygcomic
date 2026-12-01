@@ -1,0 +1,23 @@
+# Build / caches
+.gradle/
+.kotlin/
+build/
+**/build/
+.cxx/
+.externalNativeBuild/
+*.iml
+local.properties
+
+# Rust build artifacts
+rust/**/target/
+target/
+
+# Deliverables & logs
+final-delivery/
+*.apk
+*.aab
+*.log
+
+# Reference copies and backups (not product source)
+bak-306/
+reference-kazumi-247/

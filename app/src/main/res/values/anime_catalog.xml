@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anime_catalog_season">本季</string>
+    <string name="anime_catalog_popular">热门</string>
+    <string name="anime_catalog_schedule">放送</string>
+    <string name="anime_catalog_more">加载更多</string>
+    <string name="anime_catalog_failed">番剧目录加载失败</string>
+    <string name="anime_catalog_empty">没有找到番剧</string>
+    <string name="anime_catalog_sources">播放来源</string>
+    <string name="anime_detail_episodes">选集</string>
+    <string name="anime_detail_no_chapters">暂无可选剧集</string>
+    <string name="anime_detail_chapters_failed">这家来源的剧集加载失败</string>
+    <string name="anime_detail_selected_source">当前来源</string>
+    <string name="anime_return_catalog">返回番剧</string>
+    <string name="anime_finding_sites">正在查找播放来源…</string>
+    <string name="anime_no_matching_sites">没有找到能确认是同一部番的来源</string>
+    <string name="anime_open_kazumi">书源 → Kazumi</string>
+    <string name="anime_switch_episode_unavailable">这个来源未找到对应的一集</string>
+    <string name="anime_switching_site">正在读取该来源的剧集…</string>
+    <string name="anime_switch_episode_number_unknown">当前集号不明确，请到详情页手动选集。</string>
+    <string name="anime_switch_episode_season_mismatch">无法确认是同一季，请到详情页手动选集。</string>
+    <string name="anime_switch_episode_ambiguous">这个来源有重复集号，请到详情页手动选集。</string>
+    <string name="anime_switch_pick_road">第 %1$d 集 · 选择线路</string>
+    <string name="anime_switch_cancel_road">取消换源</string>
+    <string name="anime_previous_episode">上一集</string>
+    <string name="anime_next_episode">下一集</string>
+    <string name="anime_return_sources">返回播放来源</string>
+    <string name="anime_watch_roads">线路</string>
+    <string name="anime_watch_switch_source">换源</string>
+    <string name="anime_watch_no_alt_source">当前源无备选</string>
+    <string name="anime_watch_source_available">可搜到</string>
+    <string name="anime_watch_source_unavailable">不可用</string>
+    <string name="anime_watch_source_checking">检测中</string>
+    <string name="anime_watch_source_current">当前</string>
+    <string name="anime_watch_backup_sources">备用源</string>
+    <string name="anime_watch_no_backup_source">暂无备用源，点下面按钮重新探测</string>
+    <string name="anime_watch_retry_probe">重新探测</string>
+    <string name="anime_watch_expand_episodes">展开全部集数</string>
+    <string name="anime_watch_collapse_episodes">收起集数</string>
+    <string name="anime_mon">一</string><string name="anime_tue">二</string>
+    <string name="anime_wed">三</string><string name="anime_thu">四</string>
+    <string name="anime_fri">五</string><string name="anime_sat">六</string>
+    <string name="anime_sun">日</string>
+</resources>
