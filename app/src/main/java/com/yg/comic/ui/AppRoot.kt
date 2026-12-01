@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -112,6 +113,8 @@ fun AppRoot(store: SettingsStore) {
     // 304：番剧进入播放态时 AnimePane 上报 active，隐藏全局底栏（播放页成为独立全屏界面）。
     var animePlayerActive by remember { mutableStateOf(false) }
     val showTabs = tabRoute != null && !shelfReaderOpen && !animePlayerActive
+    // 330：宽屏（平板/手机横屏，>=600dp）底部导航改左侧栏；窄屏保持底部 PillTabBar。
+    val wide = isWideLayout(LocalConfiguration.current.screenWidthDp)
     var lastTabRoute by remember { mutableStateOf(Tab.Home.route) }
     SideEffect { if (tabRoute != null) lastTabRoute = tabRoute }
     val shelfFilter = rememberShelfFilterMenu()
@@ -143,6 +146,8 @@ fun AppRoot(store: SettingsStore) {
         // NavHost 必须是 SharedTransitionLayout 的内容，两个 scope 才能跨页面配对。
         SharedTransitionLayout(
             Modifier.fillMaxSize()
+                // 330：宽屏时为左侧导航栏留出固定宽度，内容整体右移避开侧栏（宽度恒定，避免按显隐突变导致转场跑位）。
+                .padding(start = if (wide) 96.dp else 0.dp)
                 .then(if (capturePages) Modifier.layerBackdrop(pageBackdrop) else Modifier)
                 .background(MiuixTheme.colorScheme.surface),
         ) {
@@ -320,7 +325,7 @@ fun AppRoot(store: SettingsStore) {
         } // SharedTransitionLayout
         // Fade in place. The last measured clearance survives the exit.
         AnimatedVisibility(
-            visible = showTabs,
+            visible = showTabs && !wide,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(tween(NAV_MS)),
             exit = fadeOut(tween(NAV_MS)),
@@ -342,6 +347,22 @@ fun AppRoot(store: SettingsStore) {
                     },
                 )
             }
+        }
+        // 330：宽屏左侧导航栏（替代底部 PillTabBar）；阅读器/番剧播放全屏（showTabs=false）时不显示。
+        if (wide && showTabs) {
+            WideNavRail(
+                tabs = TABS,
+                currentRoute = tabRoute ?: lastTabRoute,
+                onSelect = { tab ->
+                    if (showTabs && !shelfFilter.show) {
+                        navController.navigate(tab.route) {
+                            popUpTo(Tab.Home.route) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight().width(96.dp),
+            )
         }
         // The full-screen menu overlays the tab without taking space in the top bar.
         if (currentRoute == Tab.Shelf.route) {
