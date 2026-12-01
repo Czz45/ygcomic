@@ -284,3 +284,10 @@ internal fun animeLineChips(
  */
 internal fun animeForceCatalogUnderPlayer(watching: Boolean, subjectIsAniCh: Boolean): Boolean =
     watching || subjectIsAniCh
+
+/** 323：全屏播放态 = 路由在播放页(playing) 或 退出反向收回动画兜底中(leaving)。 */
+internal fun animeFullscreenActive(playing: Boolean, leaving: Boolean): Boolean = playing || leaving
+
+/** 323：返回是否可用——在播放页时永远可用，不依赖 subject/episode 是否已清空。 */
+internal fun animeBackEnabled(playing: Boolean, hasSubject: Boolean, hasShow: Boolean, hasShelf: Boolean): Boolean =
+    playing || hasSubject || hasShow || hasShelf

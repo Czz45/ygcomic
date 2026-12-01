@@ -96,6 +96,8 @@ import com.yg.comic.anime.animeWatchRoads
 import com.yg.comic.anime.animeWatchSources
 import com.yg.comic.anime.animeLineChips
 import com.yg.comic.anime.animeForceCatalogUnderPlayer
+import com.yg.comic.anime.animeFullscreenActive
+import com.yg.comic.anime.animeBackEnabled
 import com.yg.comic.anime.highlightKeyForPlayingSource
 import com.yg.comic.anime.highlightedSourceKey
 import com.yg.comic.anime.onEpisodeRoad
@@ -137,7 +139,6 @@ internal fun AnimePane(
     val playerActive = state.episode != null ||
         ((state.autoEnterPlay || state.probing) && state.subject != null && shelfKey == null)
     val reportPlayerActive by rememberUpdatedState(onPlayerActiveChange)
-    LaunchedEffect(playerActive) { reportPlayerActive(playerActive) }
     DisposableEffect(Unit) { onDispose { reportPlayerActive(false) } }
     LaunchedEffect(shelfKey) {
         if (shelfKey != null) shelf.touchOpened(shelfKey) // 316：从书架打开即刷新「最近」时间
@@ -164,44 +165,62 @@ internal fun AnimePane(
     }
     val episode = state.episode
     val show = state.show
-    val watching = playerActive
+    // 323：唯一真源——导航栈顶是不是 Play。路由在 = 在播放页（全屏、不露底栏、返回有效）。
+    val animeStack = rememberNavBackStack<AnimeWatchRoute>(AnimeWatchRoute.Catalog)
+    val playing = animeStack.lastOrNull() is AnimeWatchRoute.Play
+    val watching = playing
+    // 323：全屏态用 playing 驱动；退出收回动画期间用 leaving 兜住，避免底栏在收回途中提前闪回。
+    var leaving by remember { mutableStateOf(false) }
+    LaunchedEffect(playing) {
+        if (playing) leaving = false
+        else if (leaving) { kotlinx.coroutines.delay(360); leaving = false }
+    }
+    val fullscreen = animeFullscreenActive(playing, leaving)
+    LaunchedEffect(fullscreen) { reportPlayerActive(fullscreen) }
 
     // 321：退出播放页 = 让状态回到"非播放"，NavDisplay 顶层的 Play 路由随之弹出，
     // 由 Miuix NavTransitions.Expansion 反向把整页收回原卡片（不再手写壳、不手算矩形）。
     fun exitPlayer() {
+        // 323：统一出口——先显式把 Play 路由 pop（触发 Expansion 反向收回），再由 leaving 兜底保持全屏，
+        // 收回动画完再恢复底栏；不再让 playerActive 从外部自动抽路由。
+        if (animeStack.lastOrNull() is AnimeWatchRoute.Play) {
+            leaving = true
+            animeStack.removeAt(animeStack.lastIndex)
+        }
         when {
             episode != null -> if (shelfKey == null) vm.dismissSubject() else onReturnFromShelf()
             state.subject?.isAniCh == true -> vm.dismissSubject()
             else -> vm.cancelAutoEnterPlay()
         }
     }
-    BackHandler(enabled = state.episode != null || (shelfKey == null && (state.show != null || state.subject != null))) {
+    // 323：返回判断一律基于 playing（路由顶是否为 Play）——在播放页时返回永远有效，
+    // 不再因为 subject/episode 已被清空而失效（"快速进入返回失效"的根因之一）。
+    BackHandler(enabled = animeBackEnabled(playing, state.subject != null, state.show != null, shelfKey != null)) {
         when {
-            watching -> exitPlayer()
+            playing -> exitPlayer()
             state.subject != null -> vm.dismissSubject()
             else -> vm.selectShow(null)
         }
     }
-    // 321：播放页做成 NavDisplay 的独立路由，卡片经 navTransitionSource 绑定，
-    // 整页容器展开/收回交给 Miuix Expansion（与书架阅读器同一套，官方推荐容器变换）。
-    val animeStack = rememberNavBackStack<AnimeWatchRoute>(AnimeWatchRoute.Catalog)
-    LaunchedEffect(watching, state.subject?.id) {
-        val top = animeStack.lastOrNull()
-        val id = state.subject?.id?.toString()
-        if (watching && id != null) {
+    // 323：路由增删改成显式动作——进入播放（playerActive 由 false→true）只 add(Play) 一次；
+    // 退出统一由 exitPlayer() pop。删掉"playerActive 变 false 就自动 removeAt"：
+    // 它会在 Expansion 正向动画没跑完时抽走 entry，正是"卡半截 + 返回失效"的元凶。
+    // VM 侧取消播放时页面留在 Play 里显示加载/失败文案，由用户返回，状态始终自洽。
+    LaunchedEffect(playerActive, state.subject?.id) {
+        if (playerActive) {
+            val id = state.subject?.id?.toString() ?: return@LaunchedEffect
             val route = AnimeWatchRoute.Play(id)
+            val top = animeStack.lastOrNull()
             when {
                 top !is AnimeWatchRoute.Play -> animeStack.add(route)
                 top.key != id -> animeStack[animeStack.lastIndex] = route
             }
-        } else if (!watching && top is AnimeWatchRoute.Play) {
-            animeStack.removeAt(animeStack.lastIndex)
         }
     }
     NavDisplay(
         backStack = animeStack,
         modifier = modifier.fillMaxSize(),
-        onBack = { if (watching) exitPlayer() },
+        onBack = { if (playing) exitPlayer() },
         transition = NavTransitions.None,
         // 322：backdrop 必须用主题面底色，不能用 Color.Black——目录 entry 透明，黑色 backdrop 会把整页透成黑。
         effects = NavDisplayEffects(dimAmount = 0f, backdropColor = MiuixTheme.colorScheme.surface),
