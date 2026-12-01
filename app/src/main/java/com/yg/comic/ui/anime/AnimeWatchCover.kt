@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -100,6 +101,9 @@ internal fun fallbackShellScale(p: Float): Float = 0.92f + 0.08f * p.coerceIn(0f
 /** 319：整页壳圆角随进度插值——p=0 时=卡片圆角，p=1（铺满）时=0；退出反向。纯函数，便于单测。 */
 internal fun shellCornerRadius(corner: Dp, p: Float): Dp = corner * (1f - p.coerceIn(0f, 1f))
 
+/** 326：播放器背景底色的选型——有模糊封面时压深黑（保证前景可读），没封面时回退主题面底色，避免展开时露出黑块被当成黑边。纯函数便于单测。 */
+internal fun backdropUsesBlack(hasCover: Boolean): Boolean = hasCover
+
 /** 在 IO 线程解码 + 缩小放大一次成模糊位图；失败返回 null（退化为黑底）。 */
 internal fun decodeBlurredCover(url: String): ImageBitmap? = runCatching {
     val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
@@ -134,7 +138,7 @@ internal fun rememberBlurredCover(url: String?): ImageBitmap? {
 @Composable
 internal fun AnimePlayerBackdrop(cover: String?, modifier: Modifier = Modifier) {
     val bmp = rememberBlurredCover(cover)
-    Box(modifier.fillMaxSize().background(Color.Black)) {
+    Box(modifier.fillMaxSize().background(if (backdropUsesBlack(bmp != null)) Color.Black else MiuixTheme.colorScheme.surfaceVariant)) {
         if (bmp != null) {
             Image(
                 bitmap = bmp,

@@ -68,7 +68,7 @@ internal fun ShelfReaderTrial(
         modifier = Modifier.fillMaxSize(),
         onBack = ::closeReader,
         transition = NavTransitions.None,
-        effects = NavDisplayEffects(dimAmount = 0f, backdropColor = Color.Black),
+        effects = NavDisplayEffects(dimAmount = 0f, backdropColor = MiuixTheme.colorScheme.surface),
     ) {
         entry<ShelfReaderRoute.Shelf> { shelf() }
         entry<ShelfReaderRoute.Book>(transition = NavTransitions.Expansion) { reader(it.id) }
