@@ -58,7 +58,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 sealed class Tab(val route: String, val label: String, val icon: ImageVector) {
     data object Home : Tab("home", "首页", Icons.Filled.AutoStories)
-    data object Shelf : Tab("shelf", "书架", Icons.Filled.LocalLibrary)
+    data object Shelf : Tab("shelf", "资源库", Icons.Filled.LocalLibrary)
     data object Settings : Tab("settings", "设置", Icons.Filled.Settings)
 }
 

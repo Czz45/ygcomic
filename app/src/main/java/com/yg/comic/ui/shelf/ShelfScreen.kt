@@ -213,7 +213,7 @@ internal fun ShelfScreen(
     var gridScrolled by remember(layer.folderId) { mutableStateOf(false) }
     val hasAnimeCards = showAnime && path.isEmpty() && sortedAnime.isNotEmpty()
     val hasGrid = if (animeOnly) hasAnimeCards else collections.isNotEmpty() || books.isNotEmpty() || hasAnimeCards
-    val title = path.lastOrNull()?.second ?: "书架"
+    val title = path.lastOrNull()?.second ?: "资源库"
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -523,7 +523,7 @@ private fun EmptyShelf(onImport: () -> Unit) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.Filled.LocalLibrary, contentDescription = null, modifier = Modifier.size(64.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Spacer(Modifier.height(16.dp))
-        Text("书架还是空的", fontSize = MiuixTheme.textStyles.title4.fontSize)
+        Text("资源库还是空的", fontSize = MiuixTheme.textStyles.title4.fontSize)
         Spacer(Modifier.height(8.dp))
         Text("添加来源文件夹或导入漫画开始阅读", fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Spacer(Modifier.height(20.dp))

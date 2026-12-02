@@ -191,49 +191,114 @@ object UpdateManager {
         return (p.getOrNull(0) ?: 0) * 10000 + (p.getOrNull(1) ?: 0) * 100 + (p.getOrNull(2) ?: 0)
     }
 
-    /** 把 github.com 下载直链转成国内可达代理镜像。 */
+    /** 把 github.com 下载直链转成国内可达代理镜像；原链放在最后兜底。 */
     private fun downloadUrls(origin: String): List<String> {
-        val mirrors = mutableListOf(origin)
+        val candidates = mutableListOf<String>()
         if (origin.startsWith("https://github.com/")) {
-            mirrors += "https://gh-proxy.com/$origin"
-            mirrors += "https://ghfast.top/$origin"
+            candidates += "https://gh-proxy.com/$origin"
+            candidates += "https://ghfast.top/$origin"
+            candidates += "https://ghproxy.net/$origin"
         }
-        return mirrors
+        candidates += origin
+        return candidates
     }
 
-    /** 下载 APK 到应用缓存，进度 0..100；直连失败自动切代理镜像，全部失败返回 null。 */
-    suspend fun download(context: Context, url: String, onProgress: (Int) -> Unit): File? =
-        withContext(Dispatchers.IO) {
-            val dir = File(context.cacheDir, "update").apply { mkdirs() }
-            val apk = File(dir, "ygcomic-update.apk")
-            for (candidate in downloadUrls(url)) {
+    /** 下载进度百分比（Long 计算，避免大文件 Int 溢出）。total<=0 表示长度未知，返回 0。 */
+    internal fun progressPercent(read: Long, total: Long): Int =
+        if (total <= 0L) 0 else (read * 100 / total).coerceIn(0L, 100L).toInt()
+
+    /**
+     * 下载 APK 到应用缓存，进度 0..100。
+     * - 进度用 Long 计算：旧实现 `read * 100` 用 Int，文件读到约 21MB（>Int.MAX/100）后溢出，
+     *   进度会乱跳/看起来卡在 ~50%，但文件其实仍在写 → 这是“下载卡 50%”显示问题的根因。
+     * - contentLength 无效（-1 / 分块 / 重定向后未知）时不上报百分比，改为回调“已下载 X MB”。
+     * - 连续 [stallMs] 收不到新字节判定该线路停滞，自动切断并切换下一镜像；全部失败返回 null。
+     * @param onStage 文案回调：“正在切换线路 / 已下载 X MB / 下载失败：原因”，供 UI 显示，避免静默卡住。
+     */
+    suspend fun download(
+        context: Context,
+        url: String,
+        onStage: ((String) -> Unit)? = null,
+        onProgress: (Int) -> Unit,
+    ): File? = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "update").apply { mkdirs() }
+        val apk = File(dir, "ygcomic-update.apk")
+        val candidates = downloadUrls(url)
+        val stallMs = 12_000L
+        var lastError = "下载失败"
+        for ((index, candidate) in candidates.withIndex()) {
+            if (index > 0) onStage?.invoke("线路较慢，正在切换下一条线路（${index + 1}/${candidates.size}）…")
+            try {
+                apk.delete()
+                val conn = URL(candidate).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 25_000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", "YGComic")
+                conn.connect()
+                if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                    lastError = "服务器返回 ${conn.responseCode}"
+                    conn.disconnect()
+                    continue
+                }
+                val total = conn.contentLength.toLong()
+                val input = conn.inputStream
+                val out = FileOutputStream(apk)
+                val buf = ByteArray(64 * 1024)
+                var read = 0L
+                var lastShownMb = -1L
+                // 无新字节看门狗：连续 stallMs 收不到数据就断开连接，settle 到下一条线路
+                val lastDataAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                val watchdog = java.util.Timer(true)
+                watchdog.scheduleAtFixedRate(object : java.util.TimerTask() {
+                    override fun run() {
+                        if (System.currentTimeMillis() - lastDataAt.get() > stallMs) {
+                            runCatching { conn.disconnect() }
+                        }
+                    }
+                }, 1000L, 1000L)
                 try {
-                    apk.delete()
-                    val conn = URL(candidate).openConnection() as HttpURLConnection
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 25000
-                    conn.setRequestProperty("User-Agent", "YGComic")
-                    conn.connect()
-                    if (conn.responseCode != HttpURLConnection.HTTP_OK) { conn.disconnect(); continue }
-                    val total = conn.contentLength
-                    val input = conn.inputStream
-                    val out = FileOutputStream(apk)
-                    val buf = ByteArray(64 * 1024)
-                    var read = 0
                     var n: Int
                     while (input.read(buf).also { n = it } > 0) {
+                        lastDataAt.set(System.currentTimeMillis())
                         out.write(buf, 0, n)
                         read += n
-                        if (total > 0) onProgress((read * 100 / total).coerceIn(0, 100))
+                        if (total > 0) {
+                            onProgress(progressPercent(read, total))
+                        } else {
+                            val mb = read / (1024 * 1024)
+                            if (mb != lastShownMb) {
+                                lastShownMb = mb
+                                onStage?.invoke("已下载 ${mb} MB")
+                            }
+                        }
                     }
-                    out.flush(); out.close(); input.close(); conn.disconnect()
-                    if (apk.length() > 0) return@withContext apk
-                } catch (e: Exception) {
-                    apk.delete()
+                    out.flush()
+                } finally {
+                    watchdog.cancel()
+                    runCatching { out.close() }
+                    runCatching { input.close() }
+                    runCatching { conn.disconnect() }
                 }
+                if (apk.length() > 0 && (total <= 0 || read >= total)) {
+                    onProgress(100)
+                    return@withContext apk
+                }
+                lastError = "下载不完整（${read}${if (total > 0) "/$total" else ""} 字节）"
+                apk.delete()
+            } catch (e: Exception) {
+                apk.delete()
+                lastError = when (e) {
+                    is java.net.SocketTimeoutException -> "线路无响应超时"
+                    is java.io.IOException -> "网络中断/被重置"
+                    else -> e.message ?: "下载异常"
+                }
+                onStage?.invoke("当前线路失败（$lastError），切换下一条线路…")
             }
-            null
         }
+        onStage?.invoke("下载失败：$lastError")
+        null
+    }
 
     /** 通过 FileProvider 调起系统安装器。 */
     fun install(context: Context, apk: File) {
