@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.yg.comic.data.BookRepository
@@ -52,6 +55,16 @@ fun SettingsScreen(
     vm: SettingsViewModel = viewModel { SettingsViewModel(repo, store) },
 ) {
     val context = LocalContext.current
+    // 进入设置页、以及 App 回到前台/设置页恢复时都重新检测源插件，避免“装插件前已启动、设置页一直显示未接入”。
+    LaunchedEffect(Unit) { vm.refreshPlugin() }
+    val settingsLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(settingsLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.refreshPlugin()
+        }
+        settingsLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { settingsLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val theme by vm.theme.collectAsState()
     val direction by vm.direction.collectAsState()
     val dual by vm.dual.collectAsState()
@@ -164,11 +177,17 @@ fun SettingsScreen(
             item { SectionTitle("源插件") }
             item {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    val ps = pluginStatus
                     ArrowPreference(
-                        title = if (pluginStatus is SettingsViewModel.PluginStatus.Installed) "已接入插件" else "未接入插件",
-                        summary = when (val ps = pluginStatus) {
+                        title = when (ps) {
+                            is SettingsViewModel.PluginStatus.Installed,
+                            is SettingsViewModel.PluginStatus.Error -> "已接入插件"
+                            else -> "未接入插件"
+                        },
+                        summary = when (ps) {
                             is SettingsViewModel.PluginStatus.Installed ->
                                 "${ps.name} v${ps.version} · 已接入 ${ps.sourceCount} 个源"
+                            is SettingsViewModel.PluginStatus.Error -> ps.message
                             else -> "安装「YGComic 源插件」后可用全部内置书源；点此重新检测"
                         },
                         startAction = { PrefIcon(Icons.Filled.Extension) },

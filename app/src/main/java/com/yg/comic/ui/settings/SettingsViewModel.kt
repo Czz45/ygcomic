@@ -1,6 +1,7 @@
 package com.yg.comic.ui.settings
 
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yg.comic.BuildConfig
@@ -18,6 +19,8 @@ class SettingsViewModel(
     private val repo: BookRepository,
     private val store: SettingsStore,
 ) : ViewModel() {
+    private companion object { const val TAG = "SourcePlugin" }
+
     val theme = store.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
     val direction = store.globalReader.map { it.direction }.stateIn(viewModelScope, SharingStarted.Eagerly, PageDirection.LTR)
     val dual = store.globalReader.map { it.dualPage }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -34,29 +37,54 @@ class SettingsViewModel(
     sealed interface PluginStatus {
         data object NotInstalled : PluginStatus
         data class Installed(val name: String, val version: String, val sourceCount: Int) : PluginStatus
+        /** 已检测到插件，但导入源失败（不把整个状态吞成 NotInstalled，真机能看到具体原因）。 */
+        data class Error(val message: String) : PluginStatus
     }
     private val _pluginStatus = MutableStateFlow<PluginStatus>(PluginStatus.NotInstalled)
     val pluginStatus: StateFlow<PluginStatus> = _pluginStatus.asStateFlow()
 
-    /** 重新检测插件并（必要时）幂等导入；设置页“重新检测”按钮与开屏都会调。 */
+    /**
+     * 重新检测插件并（必要时）幂等导入。检测与导入分两步：
+     * 检测到插件就先算“已接入”，导入失败只记 Error，不整体吞成 NotInstalled。
+     * 设置页进入 / 回前台、“重新检测”按钮都会调。
+     */
     fun refreshPlugin() = viewModelScope.launch {
         val status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                val info = SourcePluginManager.detect()
-                if (info == null) {
+            val result = try {
+                SourcePluginSync.sync(repo.appContext, repo)
+            } catch (e: Exception) {
+                Log.w(TAG, "sync source plugin failed", e)
+                SourcePluginSync.SyncResult(detected = true, imported = false, outcome = null, error = e.message ?: "未知错误")
+            }
+            when {
+                !result.detected -> {
+                    Log.d(TAG, "source plugin not installed")
                     PluginStatus.NotInstalled
-                } else {
-                    SourcePluginSync.sync(repo.appContext, repo)
-                    val count = repo.bookSources.first().count {
-                        it.subscribeUrl.startsWith("builtin://") || it.subscribeUrl.startsWith("mihon://")
-                    }
-                    PluginStatus.Installed(
-                        name = "YGComic 源插件",
-                        version = info.versionName,
-                        sourceCount = if (count > 0) count else info.sourceCount,
+                }
+                result.error != null -> {
+                    Log.w(TAG, "source plugin unreachable: ${result.error}")
+                    PluginStatus.Error(
+                        "已安装「YGComic 源插件」，但无法读取书源：${result.error}。" +
+                            "若被系统自启动/后台限制拦截，请在系统设置里允许该插件自启动后点此重试。",
                     )
                 }
-            }.getOrDefault(PluginStatus.NotInstalled)
+                else -> {
+                    val info = SourcePluginManager.detect()
+                    val count = try {
+                        repo.bookSources.first().count {
+                            it.subscribeUrl.startsWith("builtin://") || it.subscribeUrl.startsWith("mihon://")
+                        }
+                    } catch (e: Exception) {
+                        0
+                    }
+                    Log.d(TAG, "source plugin ok: version=${info?.versionName} sources=$count")
+                    PluginStatus.Installed(
+                        name = "YGComic 源插件",
+                        version = info?.versionName ?: "1.0",
+                        sourceCount = count,
+                    )
+                }
+            }
         }
         _pluginStatus.value = status
     }
