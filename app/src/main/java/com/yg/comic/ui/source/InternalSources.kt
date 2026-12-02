@@ -1,9 +1,9 @@
 package com.yg.comic.ui.source
 
-import android.content.res.AssetManager
 import com.yg.comic.data.BookSourceEntity
 import com.yg.comic.data.ORIGIN_MIHON
 import com.yg.comic.data.originTypeOf
+import com.yg.comic.plugin.SourceAssetStore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -21,11 +21,8 @@ internal enum class InternalSourcePack(val label: String, val assets: Set<String
 internal fun internalSourcePacks(paths: Set<String>): Set<InternalSourcePack> =
     InternalSourcePack.entries.filterTo(linkedSetOf()) { paths.containsAll(it.assets) }
 
-internal fun internalSourcePacks(assets: AssetManager): Set<InternalSourcePack> {
-    val root = assets.list("").orEmpty().toSet()
-    val extensions = assets.list("mihon_builtin").orEmpty().map { "mihon_builtin/$it" }
-    return internalSourcePacks(root + extensions)
-}
+internal fun internalSourcePacks(store: SourceAssetStore): Set<InternalSourcePack> =
+    internalSourcePacks(store.list().toSet())
 
 /** Process-local gesture counter. The gesture never triggers imports or network requests. */
 internal class InternalSourceTapGate {

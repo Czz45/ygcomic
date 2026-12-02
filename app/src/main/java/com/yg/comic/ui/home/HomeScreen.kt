@@ -50,6 +50,7 @@ import com.yg.comic.ui.detail.SharedBookDetail
 import com.yg.comic.ui.source.SourcedBook
 import com.yg.comic.ui.source.InternalSourceTapGate
 import com.yg.comic.ui.source.InternalSourcesDialog
+import com.yg.comic.plugin.AppAssetsStore
 import com.yg.comic.ui.source.internalSourcePacks
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -127,7 +128,7 @@ internal fun HomeScreen(
 ) {
     val assets = repo.appContext.assets
     val internalPacks by produceState(emptySet(), assets) {
-        value = withContext(Dispatchers.IO) { runCatching { internalSourcePacks(assets) }.getOrDefault(emptySet()) }
+        value = withContext(Dispatchers.IO) { runCatching { internalSourcePacks(AppAssetsStore(assets)) }.getOrDefault(emptySet()) }
     }
     val tapGate = remember { InternalSourceTapGate() }
     var showInternalSources by remember { mutableStateOf(false) }

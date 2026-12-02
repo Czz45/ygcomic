@@ -14,8 +14,8 @@ android {
         applicationId = "com.yg.comic"
         minSdk = 33 // This internal build uses the RC02 blur library.
         targetSdk = 35
-        versionCode = 334
-        versionName = "0.1.334"
+        versionCode = 335
+        versionName = "0.1.335"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             // 閸欐垵绔烽崠鍛涧鐢妇婀￠張?arm64閿涙稒婀伴崷鐗埬侀幏鐔锋珤鐎圭偞绁撮弮鏈电炊 -PincludeEmulatorAbi 閸旂姴娲?x86_64閵?
@@ -53,6 +53,12 @@ android {
             isShrinkResources = true
             applicationIdSuffix = ".debug"
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        // 与正式/私仓包可共存的独立测试包：applicationId=com.yg.comic.test、versionName 追加 -test。
+        create("coexist") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
         }
     }
 

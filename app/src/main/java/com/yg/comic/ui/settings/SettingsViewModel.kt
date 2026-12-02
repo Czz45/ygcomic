@@ -8,6 +8,8 @@ import com.yg.comic.data.BookRepository
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.engine.ImageCache
 import com.yg.comic.model.*
+import com.yg.comic.plugin.SourcePluginManager
+import com.yg.comic.plugin.SourcePluginSync
 import com.yg.comic.update.UpdateManager
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -27,6 +29,37 @@ class SettingsViewModel(
     val betaChannel = store.betaChannel.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     fun setBetaChannel(v: Boolean) = viewModelScope.launch { store.setBetaChannel(v) }
     val sources = repo.sourceFolders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // ---- 源插件状态 ----
+    sealed interface PluginStatus {
+        data object NotInstalled : PluginStatus
+        data class Installed(val name: String, val version: String, val sourceCount: Int) : PluginStatus
+    }
+    private val _pluginStatus = MutableStateFlow<PluginStatus>(PluginStatus.NotInstalled)
+    val pluginStatus: StateFlow<PluginStatus> = _pluginStatus.asStateFlow()
+
+    /** 重新检测插件并（必要时）幂等导入；设置页“重新检测”按钮与开屏都会调。 */
+    fun refreshPlugin() = viewModelScope.launch {
+        val status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val info = SourcePluginManager.detect()
+                if (info == null) {
+                    PluginStatus.NotInstalled
+                } else {
+                    SourcePluginSync.sync(repo.appContext, repo)
+                    val count = repo.bookSources.first().count {
+                        it.subscribeUrl.startsWith("builtin://") || it.subscribeUrl.startsWith("mihon://")
+                    }
+                    PluginStatus.Installed(
+                        name = "YGComic 源插件",
+                        version = info.versionName,
+                        sourceCount = if (count > 0) count else info.sourceCount,
+                    )
+                }
+            }.getOrDefault(PluginStatus.NotInstalled)
+        }
+        _pluginStatus.value = status
+    }
 
     private val _cacheSize = MutableStateFlow(0L)
     val cacheSize: StateFlow<Long> = _cacheSize.asStateFlow()
@@ -51,7 +84,10 @@ class SettingsViewModel(
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
 
-    init { refreshCacheSize() }
+    init {
+        refreshCacheSize()
+        refreshPlugin()
+    }
 
     fun checkUpdate() = viewModelScope.launch {
         _updateState.value = UpdateState.Checking

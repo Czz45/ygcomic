@@ -3,14 +3,22 @@ package com.yg.comic
 import android.app.Application
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.SettingsStore
+import com.yg.comic.plugin.SourcePluginManager
+import com.yg.comic.plugin.SourcePluginSync
 import com.yg.comic.sr.SuperResolutionManager
 import com.yg.comic.sr.preload.PreloadSrQueue
 import com.yg.comic.diagnostics.AppDiagnostics
 import com.yg.comic.diagnostics.diagnosticCrashHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class YGComicApp : Application() {
     lateinit var repo: BookRepository
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -26,6 +34,11 @@ class YGComicApp : Application() {
 
         // Mihon/Tachiyomi 扩展宿主：初始化 Injekt 依赖桥（OkHttp/NetworkHelper/Json）。
         com.yg.comic.source.mihon.MihonExtensionManager.init(this)
+
+        // 源插件：初始化 + 后台发现/验签/导入（IO 线程，不阻塞启动）。公开包无内置 assets 时
+        // 装插件→自动接入全部源；未装插件→正常空源，不崩。
+        SourcePluginManager.init(this)
+        appScope.launch { runCatching { SourcePluginSync.sync(this@YGComicApp, repo) } }
     }
 
     private fun installCrashLogger() {

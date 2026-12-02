@@ -531,39 +531,12 @@ class BookSourceViewModel(
         _message.value = "正在导入 ${pack.label}…"
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val assets = repo.appContext.assets
-                require(pack in internalSourcePacks(assets)) { "当前安装包缺少这组书源" }
-                val (subscription, name) = when (pack) {
-                    InternalSourcePack.PREMIUM -> "builtin://premium" to "精品"
-                    InternalSourcePack.YICIYUAN -> "builtin://yiciyuan" to "异次元"
-                    InternalSourcePack.MIHON -> "mihon://builtin" to "Mihon 内置扩展"
-                }
-                val extensions = if (pack == InternalSourcePack.MIHON) MihonExtensionManager.loadBuiltin() else null
-                val rules = if (extensions != null) extensions.handles.map { MihonExtensionManager.sourceJson(it) }
-                else assets.open(pack.assets.single()).bufferedReader().use {
-                    com.yg.comic.source.SourceJsonUtil.splitToObjects(it.readText())
-                }
-                val incoming = rules.mapNotNull { rule ->
-                    val parsed = SourceRepository.parse(rule)
-                    if (!parsed.ok) return@mapNotNull null
-                    val obj = org.json.JSONObject(rule)
-                    BookSourceEntity(
-                        name = parsed.name.ifBlank { "未命名书源" }, url = parsed.url, json = rule,
-                        createdAt = System.currentTimeMillis(), groupName = obj.optString("bookSourceGroup"),
-                        sourceType = parseSourceType(obj), subscribeUrl = subscription, subscribeName = name,
-                        originType = originTypeOf(subscription),
-                    )
-                }
-                val new = newInternalSources(repo.bookSources.first(), incoming)
-                if (new.isNotEmpty()) repo.addBookSources(new)
-                if (extensions != null) {
-                    val prefs = repo.appContext.getSharedPreferences("mihon_extensions", Context.MODE_PRIVATE)
-                    val known = prefs.getStringSet("loaded_packages", emptySet()).orEmpty()
-                    setMihonLoadedPackages(known + extensions.handles.map { it.packageName })
-                }
-                val failed = rules.size - incoming.size + (extensions?.errors?.size ?: 0)
-                _message.value = "已新增 ${new.size} 个，保留原有 ${incoming.size - new.size} 个" +
-                    if (failed > 0) "，$failed 个失败" else ""
+                // 统一走“当前源资产来源”：装了源插件读插件目录，否则读内置 assets
+                val store = com.yg.comic.plugin.SourcePluginManager.activeAssetStore()
+                require(pack in internalSourcePacks(store)) { "当前安装包缺少这组书源" }
+                val outcome = importInternalSourcePacks(repo.appContext, repo, store, setOf(pack))
+                _message.value = "已新增 ${outcome.added} 个，保留原有 ${outcome.kept} 个" +
+                    if (outcome.failed > 0) "，${outcome.failed} 个失败" else ""
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {

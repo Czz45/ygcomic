@@ -19,6 +19,8 @@ import uy.kohesive.injekt.api.InjektScope
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.addSingletonFactory
 import uy.kohesive.injekt.registry.default.DefaultRegistrar
+import com.yg.comic.plugin.AppAssetsStore
+import com.yg.comic.plugin.SourceAssetStore
 import java.io.File
 
 /**
@@ -267,7 +269,10 @@ object MihonExtensionManager {
     fun builtinItems(): List<MihonBuiltinItem> = builtinItems
 
     /** 加载随包内置扩展；单个失败不影响其它扩展。 */
-    fun loadBuiltin(): MihonBuiltinResult = synchronized(loadLock) {
+    fun loadBuiltin(): MihonBuiltinResult = loadBuiltin(AppAssetsStore(appContext.assets))
+
+    /** 从指定资产来源加载内置扩展（插件导入目录或内置 assets）。 */
+    fun loadBuiltin(store: SourceAssetStore): MihonBuiltinResult = synchronized(loadLock) {
         ensureInjekt()
         val handles = ArrayList<MihonSourceHandle>()
         val errors = ArrayList<String>()
@@ -276,7 +281,7 @@ object MihonExtensionManager {
             try {
                 val dest = File(dir, "${item.packageName}.apk")
                 if (!dest.exists() || dest.length() < 1024) {
-                    appContext.assets.open(item.assetPath).use { input ->
+                    store.open(item.assetPath).use { input ->
                         dest.outputStream().use { output -> input.copyTo(output) }
                     }
                 }
@@ -289,10 +294,13 @@ object MihonExtensionManager {
         MihonBuiltinResult(handles, errors)
     }
 
-    /** 读取内置的中文扩展商店清单。 */
-    fun storeItems(): List<MihonStoreItem> {
+    /** 读取内置的中文扩展商店清单（内置 assets）。 */
+    fun storeItems(): List<MihonStoreItem> = storeItems(AppAssetsStore(appContext.assets))
+
+    /** 从指定资产来源读取内置扩展商店清单。 */
+    fun storeItems(store: SourceAssetStore): List<MihonStoreItem> {
         val raw = runCatching {
-            appContext.assets.open("mihon_extensions.json").use { it.readBytes().toString(Charsets.UTF_8) }
+            store.open("mihon_extensions.json").use { it.readBytes().toString(Charsets.UTF_8) }
         }.getOrNull() ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->

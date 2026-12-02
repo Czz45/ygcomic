@@ -62,6 +62,7 @@ fun SettingsScreen(
     val sources by vm.sources.collectAsState()
     val cacheSize by vm.cacheSize.collectAsState()
     val updateState by vm.updateState.collectAsState()
+    val pluginStatus by vm.pluginStatus.collectAsState()
     val autoSortEnabled by vm.autoSortEnabled.collectAsState()
     val readStats by store.readStats.collectAsState(initial = SettingsStore.ReadStats(0L, 0L))
     val srEnabled by store.srEnabled.collectAsState(initial = false)
@@ -156,6 +157,22 @@ fun SettingsScreen(
                         summary = "添加/删除书源，按分组与类型整理在线小说来源",
                         startAction = { PrefIcon(Icons.Filled.Cloud) },
                         onClick = { nav.navigate("book_source") },
+                    )
+                }
+            }
+
+            item { SectionTitle("源插件") }
+            item {
+                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    ArrowPreference(
+                        title = if (pluginStatus is SettingsViewModel.PluginStatus.Installed) "已接入插件" else "未接入插件",
+                        summary = when (val ps = pluginStatus) {
+                            is SettingsViewModel.PluginStatus.Installed ->
+                                "${ps.name} v${ps.version} · 已接入 ${ps.sourceCount} 个源"
+                            else -> "安装「YGComic 源插件」后可用全部内置书源；点此重新检测"
+                        },
+                        startAction = { PrefIcon(Icons.Filled.Extension) },
+                        onClick = { vm.refreshPlugin() },
                     )
                 }
             }
