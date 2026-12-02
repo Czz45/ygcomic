@@ -201,8 +201,12 @@ internal fun AnimePane(
     }
     // ===== 332 平板视界：≥600dp 且非书架直达时，左侧番剧列表 / 右侧播放器+详情，默认单栏（仅列表）=====
     // 点番剧/选集后自动变为双栏；返回上一级回到单栏。手机竖屏与书架直达路径走下面的 NavDisplay 原结构，不受影响。
+    // 340：改用「最短边」(smallestScreenWidthDp) 判断平板——手机横屏宽度虽达 873dp，但最短边仍约 393dp，
+    // 不再被误判成平板两栏。根因：手机播放中转横屏时 widePane 由 false→true，手机分支与平板分支
+    // 共用同一个 catalogStateHolder 且都注册 "anime-catalog" 键，同一帧重复注册 →
+    // IllegalArgumentException: Key anime-catalog was used multiple times → 闪退。
     val widePane = animeTabletTwoPane(
-        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp, shelfKey, openDirectlyToPlay,
+        androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp, shelfKey, openDirectlyToPlay,
     )
     if (widePane) {
         val hasDetail = state.subject != null || episode != null
@@ -236,7 +240,7 @@ internal fun AnimePane(
                         label = "tablet-anime-list",
                     ) {
                         val visibility = this
-                        catalogStateHolder.SaveableStateProvider("anime-catalog") {
+                        catalogStateHolder.SaveableStateProvider("wide-catalog") {
                             AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility, bottomClearance)
                         }
                     }
@@ -254,7 +258,7 @@ internal fun AnimePane(
                             ) { subj ->
                                 val visibility = this
                                 if (subj != null) {
-                                    catalogStateHolder.SaveableStateProvider("anime-detail:${subj.id}") {
+                                    catalogStateHolder.SaveableStateProvider("wide-detail:${subj.id}") {
                                         AnimeSubjectPane(
                                             subj, state, vm, shelf,
                                             entries.any { it.key == state.detailChapters.selectedKey },

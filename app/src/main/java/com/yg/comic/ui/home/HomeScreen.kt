@@ -60,6 +60,12 @@ import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.material.EdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassShape
 
 // 源图标首字色块调色板（与书源页图源卡一致）。
 private val HOME_SOURCE_ICON_PALETTE = listOf(
@@ -1074,16 +1080,33 @@ internal fun HomeScreen(
         // 播放页在 NavDisplay 内全屏铺满（含状态栏/导航栏），且不改变其它分类 tab 的布局高度，
         // 转场时背后的番剧目录保持原位不重排、不露黑边。
         if (selectedHomeTab == 4) {
+            // 340：番剧顶部横条改成与书架「资源库」同款玻璃模糊（progressive glass）。
+            // 做法与 ShelfScreen 一致：AnimePane 内容用 layerBackdrop 录制成背景层，
+            // 顶部横条用 glassPanel 对该背景层做磨砂虚化——内容从下方滚过时是虚化而非不透明色块，
+            // 也不再"重影"。不支持硬件模糊（isRuntimeShaderSupported=false）时回退到不透明底。
+            val animeSupportsGlass = isRuntimeShaderSupported()
+            val animeBackdrop = rememberLayerBackdrop()
             AnimePane(
                 shelf = animeShelf,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize()
+                    .then(if (animeSupportsGlass) Modifier.layerBackdrop(animeBackdrop) else Modifier),
                 onOpenSources = { nav.navigate("kazumi_sources") },
                 onPlayerActiveChange = onPlayerActiveChange,
                 bottomClearance = bottomClearance,
             )
             if (!animePlayerActive) {
-                // 338：番剧顶部横条改带不透明底色——内容滚动时会从半透明横条后面透出、形成重影。
-                Box(Modifier.background(MiuixTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                val barModifier = Modifier.fillMaxWidth()
+                    .then(
+                        if (animeSupportsGlass) Modifier.glassPanel(
+                            backdrop = animeBackdrop,
+                            shape = GlassShape(0.dp),
+                            stroke = EdgeStrokes.SmallLight,
+                            shading = false,
+                            fallback = Modifier.background(MiuixTheme.colorScheme.surface),
+                        ) else Modifier.background(MiuixTheme.colorScheme.surface)
+                    )
+                    .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)
+                Box(barModifier) {
                     ContentTypeTabs(homeTabs, homeTabs.getOrElse(selectedHomeTab) { homeTabs.first() }, onSelect = { onHomeTabChange(homeTabs.indexOf(it)) })
                 }
             }
