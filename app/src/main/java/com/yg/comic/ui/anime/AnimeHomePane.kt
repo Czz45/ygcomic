@@ -203,13 +203,7 @@ internal fun AnimeHomePane(
             }
             tab == 1 -> {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(stringResource(R.string.anime_home_tab_recommend), style = MiuixTheme.textStyles.title3)
-                }
-                items(state.homePopular, key = { it.id }) { title ->
-                    HomePosterCard(title, shared, visibility) { vm.openSubject(title) }
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    HomeStatus(state, state.homePopular.isEmpty(), state.homeLoading, state.homeFailed, vm) { vm.loadHome() }
+                    AnimeSummary(stringResource(R.string.anime_home_empty_section), announce = true)
                 }
             }
             else -> {
