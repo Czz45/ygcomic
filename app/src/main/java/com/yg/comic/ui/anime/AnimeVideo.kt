@@ -54,6 +54,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -330,7 +331,9 @@ internal fun AnimeVideo(
             }
         }
 
-        var fullscreen by remember { mutableStateOf(false) }
+        // 341：fullscreen 用 rememberSaveable，跨旋转/配置变化不丢失；配合 wideWatch 按最短边判断，
+        // AnimeVideo 不再因分支切换被重建，Dialog 不被关闭、ExoPlayer 实例与播放位置都保持。
+        var fullscreen by rememberSaveable { mutableStateOf(false) }
         // 332：宽屏左栏边缘的"全屏"按钮通过递增 key 请求全屏，不改变/重建 ExoPlayer 实例。
         LaunchedEffect(fullscreenRequestKey) {
             if (fullscreenRequestKey != 0) fullscreen = true

@@ -585,7 +585,11 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
         // 331/332：宽屏（平板/横屏手机）番剧播放页左右两栏；手机单列不变。
         // 332：左栏播放器铺满左栏黑底居中；右边缘加"收起/展开 + 全屏"玻璃按钮，切换只做尺寸/圆角动画、不重建播放器。
-        val wideWatch = animeUsesWideTwoColumn(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)
+        // 341：改用「最短边」判断平板——手机横屏宽度虽达 873dp，但最短边仍约 393dp；
+        // 若按 screenWidthDp 判断，竖屏点全屏转横屏时 wideWatch 会瞬间翻 true，播放页从单栏切双栏，
+        // AnimeVideo 被挪到另一个组合位置重建成新实例，fullscreen 状态丢失→Dialog 关闭→DisposableEffect
+        // 把 requestedOrientation 恢复成竖屏，于是"横屏马上回竖、播放器损坏"。按最短边则手机横竖屏都走单栏。
+        val wideWatch = animeUsesWideTwoColumn(androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp)
         var watchContentExpanded by remember { mutableStateOf(true) }
         var fsRequest by remember { mutableIntStateOf(0) }
         val playerArea: @Composable (Boolean) -> Unit = { fill ->
