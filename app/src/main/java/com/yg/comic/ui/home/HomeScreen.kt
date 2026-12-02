@@ -322,6 +322,14 @@ internal fun HomeScreen(
     }
     // Mihon 插件聚合列表：一个 packageName 一张卡，列表层与浏览页"切换语言"下拉共用。
     val mihonPluginGroups = remember(sortedComicSources) { vm.mihonPluginGroups(sortedComicSources) }
+    // 343：「显示 18+」开关。默认关闭，关闭时隐藏含 NSFW/MIXED 源的 Mihon 插件；
+    // 仅影响 Mihon 扩展列表显示，非 Mihon 普通书源/非 18+ 源/书架数据均不受影响。持久化在 mihon_extensions 偏好，重启保持。
+    val mihonDisplayPrefs = remember { repo.appContext.getSharedPreferences("mihon_extensions", android.content.Context.MODE_PRIVATE) }
+    var showMihonNsfw by remember { mutableStateOf(mihonDisplayPrefs.getBoolean("show_nsfw", false)) }
+    val visibleMihonGroups = remember(mihonPluginGroups, showMihonNsfw) {
+        if (showMihonNsfw) mihonPluginGroups
+        else mihonPluginGroups.filter { g -> g.sources.none { homeSourceNsfw(it) } }
+    }
 
     val drawerSources = if (selectedHomeTab == 0) novelSourceCandidates else sources
     val groups = remember(drawerSources, groupMode) { vm.grouped(drawerSources, groupMode) }
@@ -829,7 +837,7 @@ internal fun HomeScreen(
                         0 -> {
                             item {
                                 Text(
-                                    if (comicOrigin == ORIGIN_MIHON) "Mihon 插件（${vm.mihonPluginCount(comicSources)} 个）"
+                                    if (comicOrigin == ORIGIN_MIHON) "Mihon 插件（${visibleMihonGroups.size} 个）"
                                     else "漫画书源（${comicSources.size}）",
                                     fontSize = MiuixTheme.textStyles.subtitle.fontSize,
                                     fontWeight = FontWeight.Medium,
@@ -837,8 +845,29 @@ internal fun HomeScreen(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                             }
                             if (comicOrigin == ORIGIN_MIHON) {
+                                // 343：Mihon 扩展列表顶部「显示 18+」开关（Miuix 风格，默认关）。
+                                item {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("显示 18+",
+                                                fontSize = MiuixTheme.textStyles.body2.fontSize,
+                                                fontWeight = FontWeight.Medium)
+                                            Text("仅影响 Mihon 扩展显示",
+                                                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(checked = showMihonNsfw, onCheckedChange = { checked ->
+                                            showMihonNsfw = checked
+                                            mihonDisplayPrefs.edit().putBoolean("show_nsfw", checked).apply()
+                                        })
+                                    }
+                                }
                                 // Mihon：一个插件一张卡（同 packageName 的多语言源合并），点进直接用首个源浏览，语言在浏览页下拉切。
-                                items(mihonPluginGroups, key = { it.packageName }) { plugin ->
+                                items(visibleMihonGroups, key = { it.packageName }) { plugin ->
                                     Card(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                                         pressFeedbackType = PressFeedbackType.Sink,
