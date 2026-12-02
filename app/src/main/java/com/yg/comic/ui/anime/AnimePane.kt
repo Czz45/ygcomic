@@ -235,7 +235,7 @@ internal fun AnimePane(
                     ) {
                         val visibility = this
                         catalogStateHolder.SaveableStateProvider("anime-catalog") {
-                            AnimeCatalogPane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility)
+                            AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility)
                         }
                     }
                 }
@@ -368,7 +368,7 @@ internal fun AnimePane(
                     if (subject == null) {
                         val visibility = this
                         catalogStateHolder.SaveableStateProvider("anime-catalog") {
-                            AnimeCatalogPane(state, vm, { importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                            AnimeHomePane(state, vm, { importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                                 Modifier.fillMaxSize(), shared, visibility)
                         }
                     } else {

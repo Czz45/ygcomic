@@ -41,4 +41,14 @@
     <string name="anime_wed">三</string><string name="anime_thu">四</string>
     <string name="anime_fri">五</string><string name="anime_sat">六</string>
     <string name="anime_sun">日</string>
+    <string name="anime_home_search_hint">搜索番剧</string>
+    <string name="anime_home_calendar">按放送日历查看</string>
+    <string name="anime_home_tab_recent">最近更新</string>
+    <string name="anime_home_tab_recommend">推荐</string>
+    <string name="anime_home_tab_index">索引</string>
+    <string name="anime_home_tab_category">分类</string>
+    <string name="anime_home_tab_tag">标签</string>
+    <string name="anime_home_hot">热门番剧</string>
+    <string name="anime_home_empty_section">该分区暂未接入数据</string>
+    <string name="anime_home_schedule">放送日历</string>
 </resources>

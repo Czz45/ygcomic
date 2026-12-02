@@ -77,6 +77,11 @@ internal data class AnimeUiState(
     val catalogFallback: Boolean = false,
     /** 并发探测进行中，显示加载动画。 */
     val probing: Boolean = false,
+    /** 337 番剧首页：最近更新（AniCh latest）与热门（AniCh list?type=tv）两份真实数据，供轮播+网格。 */
+    val homeRecent: List<BangumiTitle> = emptyList(),
+    val homePopular: List<BangumiTitle> = emptyList(),
+    val homeLoading: Boolean = false,
+    val homeFailed: Boolean = false,
     @StringRes val problem: Int? = null,
     @StringRes val playMessage: Int? = null,
     val diagnosticReport: String? = null,
@@ -174,6 +179,36 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
         val current = _state.value.catalog
         if (current.items.isEmpty() && !current.loading && !current.failed && current.offset == 0) loadCatalog(current, false)
     }
+
+    /**
+     * 337 番剧首页：并发拉「最近更新」（AniCh latest）+「热门」（AniCh list?type=tv）。
+     * 两路都走真实接口，AniCh 全挂时退回现有备用源（catalog.browse），缺哪个就空哪个，绝不造假。
+     */
+    fun loadHome() {
+        _state.update { it.copy(homeLoading = true, homeFailed = false) }
+        viewModelScope.launch {
+            val useAniCh = _state.value.useAniChCatalog
+            val recent = async { runCatching { fetchHomeList(BangumiMode.Season, useAniCh) }.getOrDefault(emptyList()) }
+            val popular = async { runCatching { fetchHomeList(BangumiMode.Popular, useAniCh) }.getOrDefault(emptyList()) }
+            val r = recent.await()
+            val p = popular.await()
+            if (r.isNotEmpty()) homeItems = r
+            _state.update {
+                it.copy(homeRecent = r, homePopular = p, homeLoading = false, homeFailed = r.isEmpty() && p.isEmpty())
+            }
+        }
+    }
+
+    private suspend fun fetchHomeList(mode: BangumiMode, useAniCh: Boolean): List<BangumiTitle> =
+        withContext(Dispatchers.IO) {
+            if (useAniCh) {
+                anichCatalog.scheduleRefresh()
+                anichCatalog.browseOrNull(mode, _state.value.catalog.weekday)
+                    ?: catalog.browse(mode, "", _state.value.catalog.weekday, 0, homeItems).items
+            } else {
+                catalog.browse(mode, "", _state.value.catalog.weekday, 0, homeItems).items
+            }
+        }
 
     fun browse(mode: BangumiMode, query: String = "", weekday: Int = _state.value.catalog.weekday) {
         loadCatalog(AnimeCatalogState(mode = mode, query = query.trim().take(160), weekday = weekday), false)
