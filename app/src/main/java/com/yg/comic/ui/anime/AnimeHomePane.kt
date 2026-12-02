@@ -47,10 +47,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
@@ -82,8 +84,12 @@ internal fun AnimeHomePane(
     modifier: Modifier,
     shared: SharedTransitionScope,
     visibility: AnimatedVisibilityScope,
+    bottomClearance: Dp = 0.dp,
 ) {
     val catalog = state.catalog
+    // 338：手机布局下顶部有 HomeScreen 的「小说/听书/漫画/短剧/番剧」横条（≈48dp）盖在本页之上，
+    // 本页父级已做过状态栏 inset，这里再让出一条 tab 高度，避免搜索框被压住、文字重影。
+    val topTabInset = if (LocalConfiguration.current.screenWidthDp < 600) 48.dp else 0.dp
     var query by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable { mutableStateOf(0) }
     var calendarOpen by rememberSaveable { mutableStateOf(false) }
@@ -106,7 +112,8 @@ internal fun AnimeHomePane(
         columns = GridCells.Fixed(3),
         modifier = modifier,
         state = rememberLazyGridState(),
-        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 120.dp),
+        // 338：top 让出顶部横条（见 topTabInset），bottom 用 AppRoot 实测的底栏清空高度，最后一排海报不被底栏压住。
+        contentPadding = PaddingValues(start = 16.dp, top = topTabInset + 8.dp, end = 16.dp, bottom = bottomClearance + 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

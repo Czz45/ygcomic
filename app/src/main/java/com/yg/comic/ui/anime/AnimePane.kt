@@ -85,6 +85,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -138,6 +139,7 @@ internal fun AnimePane(
     onOpenSources: () -> Unit = {},
     onPlayerActiveChange: (Boolean) -> Unit = {},
     openDirectlyToPlay: Boolean = false,
+    bottomClearance: Dp = 0.dp,
 ) {
     val app = LocalContext.current.applicationContext as Application
     val vm: AnimeViewModel = viewModel { AnimeViewModel(app) }
@@ -235,7 +237,7 @@ internal fun AnimePane(
                     ) {
                         val visibility = this
                         catalogStateHolder.SaveableStateProvider("anime-catalog") {
-                            AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility)
+                            AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility, bottomClearance)
                         }
                     }
                 }
@@ -369,7 +371,7 @@ internal fun AnimePane(
                         val visibility = this
                         catalogStateHolder.SaveableStateProvider("anime-catalog") {
                             AnimeHomePane(state, vm, { importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                                Modifier.fillMaxSize(), shared, visibility)
+                                Modifier.fillMaxSize(), shared, visibility, bottomClearance)
                         }
                     } else {
                         val visibility = this

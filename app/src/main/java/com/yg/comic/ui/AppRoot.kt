@@ -165,7 +165,8 @@ fun AppRoot(store: SettingsStore) {
                 Box(Modifier.fillMaxSize()) {
                     HomeScreen(navController, repo, animeShelf,
                     animePlayerActive = animePlayerActive,
-                    onPlayerActiveChange = { animePlayerActive = it })
+                    onPlayerActiveChange = { animePlayerActive = it },
+                    bottomClearance = shelfBottomClearance)
                 }
             }
             composable(Tab.Shelf.route) {

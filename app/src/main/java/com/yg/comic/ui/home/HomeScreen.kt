@@ -124,6 +124,7 @@ internal fun HomeScreen(
     animeShelf: com.yg.comic.anime.AnimeShelfStore,
     animePlayerActive: Boolean = false,
     onPlayerActiveChange: (Boolean) -> Unit = {},
+    bottomClearance: androidx.compose.ui.unit.Dp = 0.dp,
     vm: HomeViewModel = viewModel { HomeViewModel(repo) },
 ) {
     val assets = repo.appContext.assets
@@ -1078,9 +1079,11 @@ internal fun HomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 onOpenSources = { nav.navigate("kazumi_sources") },
                 onPlayerActiveChange = onPlayerActiveChange,
+                bottomClearance = bottomClearance,
             )
             if (!animePlayerActive) {
-                Box(Modifier.windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                // 338：番剧顶部横条改带不透明底色——内容滚动时会从半透明横条后面透出、形成重影。
+                Box(Modifier.background(MiuixTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
                     ContentTypeTabs(homeTabs, homeTabs.getOrElse(selectedHomeTab) { homeTabs.first() }, onSelect = { onHomeTabChange(homeTabs.indexOf(it)) })
                 }
             }
