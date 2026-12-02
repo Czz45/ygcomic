@@ -75,6 +75,15 @@ fun originTypeOf(subscribeUrl: String): String = when {
     else -> ORIGIN_LEGADO
 }
 
+/**
+ * 源插件 / 内置源包专用的订阅链接集合。只有这些 subscribeUrl 的行属于“包管理的源”，
+ * 会随包版本升级被覆盖、被清理；用户自己添加/导入的源（subscribeUrl 为空或用户自己的订阅、
+ * 以及 mihon://installed、mihon://<包名>、mihon://store-all 等用户操作产生的行）一律不在此列，永不覆盖/删除。
+ */
+val BUNDLE_SUBSCRIPTIONS: Set<String> = setOf("builtin://premium", "builtin://yiciyuan", "mihon://builtin")
+
+fun isBundleManagedSubscription(subscribeUrl: String): Boolean = subscribeUrl in BUNDLE_SUBSCRIPTIONS
+
 /** 已安装的网络书源（存 legado 书源 JSON 原文） */
 data class BookSourceEntity(
     val id: Long = 0,
@@ -607,6 +616,19 @@ class AppDatabase private constructor(context: Context) {
             write { db -> list.forEach { db.insertWithOnConflict("book_sources", null, bookSourceCv(it), SQLiteDatabase.CONFLICT_REPLACE) } }
             reload("book_sources")
         }
+        override suspend fun syncManaged(
+            inserts: List<BookSourceEntity>,
+            updates: List<BookSourceEntity>,
+            deleteIds: List<Long>,
+        ) {
+            if (inserts.isEmpty() && updates.isEmpty() && deleteIds.isEmpty()) return
+            write { db ->
+                deleteIds.forEach { db.delete("book_sources", "id=?", arrayOf(it.toString())) }
+                updates.forEach { db.update("book_sources", bookSourceCv(it), "id=?", arrayOf(it.id.toString())) }
+                inserts.forEach { db.insertWithOnConflict("book_sources", null, bookSourceCv(it), SQLiteDatabase.CONFLICT_REPLACE) }
+            }
+            reload("book_sources")
+        }
         override suspend fun setEnabled(id: Long, enabled: Boolean) {
             write {
                 val cv = ContentValues().apply { put("enabled", if (enabled) 1 else 0) }
@@ -831,6 +853,8 @@ interface BookSourceDao {
     fun all(): Flow<List<BookSourceEntity>>
     suspend fun insert(entity: BookSourceEntity): Long
     suspend fun insertAll(list: List<BookSourceEntity>)
+    /** 插件/内置包源增量同步：单事务内删旧、改正、插新，仅操作包管理的行（调用方过滤）。 */
+    suspend fun syncManaged(inserts: List<BookSourceEntity>, updates: List<BookSourceEntity>, deleteIds: List<Long>)
     suspend fun setEnabled(id: Long, enabled: Boolean)
     suspend fun setEnabledForIds(ids: List<Long>, enabled: Boolean)
     suspend fun setSubscribeNameForIds(ids: List<Long>, name: String)

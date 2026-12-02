@@ -167,6 +167,15 @@ class BookRepository(context: Context) {
         db.bookSourceDao().insertAll(entities)
     }
 
+    /** 插件/内置包源增量同步（删旧/改正/插新），仅由包同步逻辑调用，自动过滤用户自有源。 */
+    suspend fun syncBookSourcesManaged(
+        inserts: List<BookSourceEntity>,
+        updates: List<BookSourceEntity>,
+        deleteIds: List<Long>,
+    ) = withContext(Dispatchers.IO) {
+        db.bookSourceDao().syncManaged(inserts, updates, deleteIds)
+    }
+
     suspend fun setBookSourceEnabled(id: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
         db.bookSourceDao().setEnabled(id, enabled)
     }

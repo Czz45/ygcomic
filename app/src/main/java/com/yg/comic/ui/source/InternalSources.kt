@@ -2,6 +2,7 @@ package com.yg.comic.ui.source
 
 import com.yg.comic.data.BookSourceEntity
 import com.yg.comic.data.ORIGIN_MIHON
+import com.yg.comic.data.isBundleManagedSubscription
 import com.yg.comic.data.originTypeOf
 import com.yg.comic.plugin.SourceAssetStore
 import kotlinx.serialization.json.Json
@@ -44,20 +45,88 @@ internal class InternalSourceTapGate {
     }
 }
 
-internal fun newInternalSources(existing: List<BookSourceEntity>, incoming: List<BookSourceEntity>): List<BookSourceEntity> {
-    fun identity(entry: BookSourceEntity): Pair<String, String>? {
-        val origin = entry.originType.ifBlank { originTypeOf(entry.subscribeUrl) }
-        if (origin == ORIGIN_MIHON) {
-            val parsed = runCatching {
-                val obj = Json.parseToJsonElement(entry.json).jsonObject
-                val pkg = obj["packageName"]?.jsonPrimitive?.content.orEmpty()
-                val id = obj["sourceId"]?.jsonPrimitive?.content?.toLongOrNull()
-                if (pkg.isNotBlank() && id != null) "$pkg/$id" else null
-            }.getOrNull()
-            if (parsed != null) return origin to parsed
-        }
-        return entry.url.trim().trimEnd('/').takeIf(String::isNotBlank)?.let { origin to it }
+/** 一条源在同步中的稳定身份：mihon 用「包名/源id」，其余用规范化 URL（去首尾空白与末尾斜杠）。 */
+internal fun sourceIdentity(entry: BookSourceEntity): Pair<String, String>? {
+    val origin = entry.originType.ifBlank { originTypeOf(entry.subscribeUrl) }
+    if (origin == ORIGIN_MIHON) {
+        val parsed = runCatching {
+            val obj = Json.parseToJsonElement(entry.json).jsonObject
+            val pkg = obj["packageName"]?.jsonPrimitive?.content.orEmpty()
+            val id = obj["sourceId"]?.jsonPrimitive?.content?.toLongOrNull()
+            if (pkg.isNotBlank() && id != null) "$pkg/$id" else null
+        }.getOrNull()
+        if (parsed != null) return origin to parsed
     }
-    val known = existing.mapNotNullTo(HashSet(), ::identity)
-    return incoming.filter { identity(it)?.let(known::add) == true }
+    return entry.url.trim().trimEnd('/').takeIf(String::isNotBlank)?.let { origin to it }
 }
+
+internal data class InternalSyncPlan(
+    val inserts: List<BookSourceEntity>,
+    val updates: List<BookSourceEntity>,
+    val deleteIds: List<Long>,
+)
+
+/**
+ * 计算「包管理源」的增量同步计划：existing 为全表，incoming 为本次包提供的源，
+ * managedSubscriptions 为本次同步覆盖的订阅链接集合（如 {"builtin://premium"} / {"mihon://builtin"}）。
+ * 只对 subscribeUrl ∈ managedSubscriptions 的行做覆盖/清理，其它包或用户源一律不碰：
+ * - 同身份已有包管理行 → 更新元数据，保留 id、启用状态、运行态（useCount/hitCount）与 createdAt；
+ * - 同身份只存在用户自建源 → 保留用户源，不重复插入；
+ * - 新身份 → 追加；
+ * - 该订阅下已不在本次清单的包管理行（含同身份多余重复行）→ 删除。
+ * 幂等：重复调用不会产生重复源。
+ */
+internal fun planInternalSync(
+    existing: List<BookSourceEntity>,
+    incoming: List<BookSourceEntity>,
+    managedSubscriptions: Set<String>,
+): InternalSyncPlan {
+    val managedByIdentity = HashMap<Pair<String, String>, MutableList<BookSourceEntity>>()
+    val anyByIdentity = HashMap<Pair<String, String>, MutableList<BookSourceEntity>>()
+    for (e in existing) {
+        val k = sourceIdentity(e) ?: continue
+        anyByIdentity.getOrPut(k) { mutableListOf() }.add(e)
+        if (e.subscribeUrl in managedSubscriptions) managedByIdentity.getOrPut(k) { mutableListOf() }.add(e)
+    }
+    val inserts = ArrayList<BookSourceEntity>()
+    val updates = ArrayList<BookSourceEntity>()
+    val chosenIds = HashSet<Long>()
+    val seen = HashSet<Pair<String, String>>()
+    for (inc in incoming) {
+        val k = sourceIdentity(inc) ?: continue
+        if (!seen.add(k)) continue
+        val managed = managedByIdentity[k]?.firstOrNull()
+        if (managed != null) {
+            val merged = inc.copy(
+                id = managed.id,
+                enabled = managed.enabled,
+                useCount = managed.useCount,
+                hitCount = managed.hitCount,
+                createdAt = managed.createdAt,
+            )
+            chosenIds.add(managed.id)
+            // 仅当元数据确有变化才写库，避免每次启动无谓刷新。
+            if (merged.name != managed.name || merged.url != managed.url || merged.json != managed.json ||
+                merged.groupName != managed.groupName || merged.sourceType != managed.sourceType ||
+                merged.subscribeName != managed.subscribeName || merged.originType != managed.originType
+            ) {
+                updates.add(merged)
+            }
+        } else if (anyByIdentity[k]?.isNotEmpty() == true) {
+            // 用户已自建同 URL 源：保留用户源，不插入重复的包源
+        } else {
+            inserts.add(inc)
+        }
+    }
+    val deleteIds = ArrayList<Long>()
+    for (e in existing) {
+        if (e.subscribeUrl !in managedSubscriptions) continue
+        if (sourceIdentity(e) == null) continue
+        if (e.id !in chosenIds) deleteIds.add(e.id)
+    }
+    return InternalSyncPlan(inserts, updates, deleteIds)
+}
+
+/** 收集所有「包管理源」的 id（插件卸载/失效时用于清理；用户自有源不在其列）。 */
+internal fun bundleManagedSourceIds(existing: List<BookSourceEntity>): List<Long> =
+    existing.filter { isBundleManagedSubscription(it.subscribeUrl) }.map { it.id }

@@ -190,6 +190,10 @@ class BookSourceViewModel(
                 _addedKeys.value = books.map { shelfKey(it.title) }.toSet()
             }
         }
+        // 进入书源页也做一次插件检测：插件被卸载/失效时清理其导入的源（不依赖仅安装时一次）。
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { com.yg.comic.plugin.SourcePluginSync.sync(repo.appContext, repo) }
+        }
     }
     private val _netCheck = MutableStateFlow<Map<Long, Int>>(netMap.toMap())
     /** 书源 id → 连通状态（0 检测中 / 1 通网 / 2 不通 / 3 精探存疑），无条目=未检测 */
@@ -535,7 +539,7 @@ class BookSourceViewModel(
                 val store = com.yg.comic.plugin.SourcePluginManager.activeAssetStore()
                 require(pack in internalSourcePacks(store)) { "当前安装包缺少这组书源" }
                 val outcome = importInternalSourcePacks(repo.appContext, repo, store, setOf(pack))
-                _message.value = "已新增 ${outcome.added} 个，保留原有 ${outcome.kept} 个" +
+                _message.value = "已新增 ${outcome.added} 个、更新 ${outcome.updated} 个、清理 ${outcome.deleted} 个，保留原有 ${outcome.kept} 个" +
                     if (outcome.failed > 0) "，${outcome.failed} 个失败" else ""
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

@@ -174,6 +174,12 @@ object SourcePluginManager {
             .putLong(KEY_VERSION, versionCode).apply()
     }
 
+    /** 清理已导入的插件资产与版本标记（插件卸载/失效时调用，让插件源从私有目录彻底消失）。 */
+    fun clearImported() {
+        pluginDir().deleteRecursively()
+        ctx().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_VERSION).apply()
+    }
+
     fun importedVersionCode(): Long =
         ctx().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_VERSION, 0L)
 

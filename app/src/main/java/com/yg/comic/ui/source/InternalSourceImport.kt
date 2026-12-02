@@ -11,12 +11,18 @@ import com.yg.comic.source.mihon.MihonExtensionManager
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
-internal data class ImportOutcome(val added: Int, val kept: Int, val failed: Int)
+internal data class ImportOutcome(
+    val added: Int,
+    val kept: Int,
+    val failed: Int,
+    val updated: Int = 0,
+    val deleted: Int = 0,
+)
 
 /**
  * 从给定资产来源导入若干内置源包到数据库。
  *
- * 幂等：只追加 newInternalSources 判定的“新源”，绝不覆盖用户自定义源；重复调用安全。
+ * 幂等：按身份做增量同步（新增/更新/删除本次包管理的源），绝不覆盖或删除用户自定义源；重复调用安全。
  * 同时供 本体内置源对话框（单包）与 源插件同步（多包）共用。
  */
 internal suspend fun importInternalSourcePacks(
@@ -28,6 +34,7 @@ internal suspend fun importInternalSourcePacks(
     var failed = 0
     val allIncoming = ArrayList<BookSourceEntity>()
     val mihonPackages = LinkedHashSet<String>()
+    val coveredSubscriptions = LinkedHashSet<String>()
 
     for (pack in packs) {
         if (pack !in internalSourcePacks(store)) continue
@@ -36,6 +43,7 @@ internal suspend fun importInternalSourcePacks(
             InternalSourcePack.YICIYUAN -> "builtin://yiciyuan" to "异次元"
             InternalSourcePack.MIHON -> "mihon://builtin" to "Mihon 内置扩展"
         }
+        coveredSubscriptions += subscription
         val extensions = if (pack == InternalSourcePack.MIHON) MihonExtensionManager.loadBuiltin(store) else null
         val rules = if (extensions != null) {
             extensions.handles.map { MihonExtensionManager.sourceJson(it) }
@@ -66,8 +74,10 @@ internal suspend fun importInternalSourcePacks(
     }
 
     val existing = repo.bookSources.first()
-    val new = newInternalSources(existing, allIncoming)
-    if (new.isNotEmpty()) repo.addBookSources(new)
+    val plan = planInternalSync(existing, allIncoming, coveredSubscriptions)
+    if (plan.inserts.isNotEmpty() || plan.updates.isNotEmpty() || plan.deleteIds.isNotEmpty()) {
+        repo.syncBookSourcesManaged(plan.inserts, plan.updates, plan.deleteIds)
+    }
 
     if (mihonPackages.isNotEmpty()) {
         val prefs = context.getSharedPreferences("mihon_extensions", Context.MODE_PRIVATE)
@@ -75,7 +85,24 @@ internal suspend fun importInternalSourcePacks(
         prefs.edit().putStringSet("loaded_packages", known + mihonPackages).apply()
     }
 
-    return ImportOutcome(added = new.size, kept = allIncoming.size - new.size, failed = failed)
+    return ImportOutcome(
+        added = plan.inserts.size,
+        kept = allIncoming.size - plan.inserts.size,
+        failed = failed,
+        updated = plan.updates.size,
+        deleted = plan.deleteIds.size,
+    )
+}
+
+/**
+ * 插件卸载/失效时清理：删除全部「包管理源」（插件/内置 builtin 行），保留用户自有源。
+ * 返回被删除的行数。用于 SourcePluginSync 检测到未安装/失效时让源从 App 内消失。
+ */
+internal suspend fun purgePluginManagedSources(repo: BookRepository): Int {
+    val ids = bundleManagedSourceIds(repo.bookSources.first())
+    if (ids.isEmpty()) return 0
+    repo.syncBookSourcesManaged(inserts = emptyList(), updates = emptyList(), deleteIds = ids)
+    return ids.size
 }
 
 /** 与 BookSourceViewModel.parseSourceType 相同的兼容逻辑（数字或中文名）。 */

@@ -72,7 +72,7 @@ class SettingsViewModel(
                     val info = SourcePluginManager.detect()
                     val count = try {
                         repo.bookSources.first().count {
-                            it.subscribeUrl.startsWith("builtin://") || it.subscribeUrl.startsWith("mihon://")
+                            com.yg.comic.data.isBundleManagedSubscription(it.subscribeUrl)
                         }
                     } catch (e: Exception) {
                         0
