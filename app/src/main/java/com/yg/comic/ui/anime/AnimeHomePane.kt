@@ -90,6 +90,9 @@ internal fun AnimeHomePane(
     shared: SharedTransitionScope,
     visibility: AnimatedVisibilityScope,
     bottomClearance: Dp = 0.dp,
+    // 345：平板宽分支没有 Miuix NavDisplay 上下文，navTransitionSource 会抛
+    // "Route-bound navigation sources require a NavDisplay"；宽分支传 false 关闭。
+    enableNavTransition: Boolean = true,
 ) {
     val catalog = state.catalog
     val browse by vm.browse.collectAsState()
@@ -179,7 +182,7 @@ internal fun AnimeHomePane(
         when {
             searchMode -> {
                 items(catalog.items, key = { it.id }) { title ->
-                    HomePosterCard(title, shared, visibility) { vm.openSubject(title) }
+                    HomePosterCard(title, shared, visibility, enableNavTransition) { vm.openSubject(title) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) { HomeStatus(state, catalog.items.isEmpty(), catalog.loading, catalog.failed, vm) { vm.browse(BangumiMode.Search, query) } }
             }
@@ -199,7 +202,7 @@ internal fun AnimeHomePane(
                     }
                 }
                 items(catalog.items, key = { it.id }) { title ->
-                    HomePosterCard(title, shared, visibility) { vm.openSubject(title) }
+                    HomePosterCard(title, shared, visibility, enableNavTransition) { vm.openSubject(title) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) { HomeStatus(state, catalog.items.isEmpty(), catalog.loading, catalog.failed, vm) { vm.browse(BangumiMode.Schedule, weekday = catalog.weekday) } }
             }
@@ -216,7 +219,7 @@ internal fun AnimeHomePane(
                             modifier = Modifier.padding(top = 4.dp))
                     }
                     items(state.homePopular, key = { it.id }) { title ->
-                        HomePosterCard(title, shared, visibility) { vm.openSubject(title) }
+                        HomePosterCard(title, shared, visibility, enableNavTransition) { vm.openSubject(title) }
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -228,7 +231,7 @@ internal fun AnimeHomePane(
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel(stringResource(R.string.anime_home_tab_recommend)) }
                 }
                 items(browse.recommend, key = { "rec-${it.id}" }) { title ->
-                    HomePosterCard(title, shared, visibility) { vm.openRankedSubject(title) }
+                    HomePosterCard(title, shared, visibility, enableNavTransition) { vm.openRankedSubject(title) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     HomeTabStatus(browse.recommend.isEmpty(), browse.recommendLoading, browse.recommendFailed) { vm.loadRecommend(force = true) }
@@ -237,7 +240,7 @@ internal fun AnimeHomePane(
             tab == 2 -> {
                 item(span = { GridItemSpan(maxLineSpan) }) { IndexFilterBar(browse, vm) }
                 items(browse.indexItems, key = { "idx-${it.id}" }) { title ->
-                    HomePosterCard(title, shared, visibility) { vm.openRankedSubject(title) }
+                    HomePosterCard(title, shared, visibility, enableNavTransition) { vm.openRankedSubject(title) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     HomeTabStatus(browse.indexItems.isEmpty(), browse.indexLoading, browse.indexFailed) { vm.loadIndex(force = true) }
@@ -246,7 +249,7 @@ internal fun AnimeHomePane(
             (tab == 3 || tab == 4) && browse.tagListOpen -> {
                 item(span = { GridItemSpan(maxLineSpan) }) { TagListHeader(browse.tagListTitle) { vm.closeTagList() } }
                 items(browse.tagListItems, key = { "tl-${it.id}" }) { title ->
-                    HomePosterCard(title, shared, visibility) { vm.openSubject(title) }
+                    HomePosterCard(title, shared, visibility, enableNavTransition) { vm.openSubject(title) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     HomeTabStatus(browse.tagListItems.isEmpty(), browse.tagListLoading, browse.tagListFailed) { vm.retryTagList() }
@@ -474,14 +477,21 @@ private fun HomePosterCard(
     title: BangumiTitle,
     shared: SharedTransitionScope,
     visibility: AnimatedVisibilityScope,
+    enableNavTransition: Boolean,
     onClick: () -> Unit,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().navTransitionSource(
-            route = AnimeWatchRoute.Play(title.id.toString()),
-            cornerRadius = 12.dp,
-            containerColor = MiuixTheme.colorScheme.surfaceVariant,
-            sourceKey = "anime-cover-${title.id}",
+        modifier = Modifier.fillMaxWidth().then(
+            if (enableNavTransition) {
+                Modifier.navTransitionSource(
+                    route = AnimeWatchRoute.Play(title.id.toString()),
+                    cornerRadius = 12.dp,
+                    containerColor = MiuixTheme.colorScheme.surfaceVariant,
+                    sourceKey = "anime-cover-${title.id}",
+                )
+            } else {
+                Modifier
+            },
         ),
         onClick = onClick,
     ) {

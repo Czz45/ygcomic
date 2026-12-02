@@ -233,15 +233,20 @@ internal fun AnimePane(
                     Modifier.fillMaxWidth(if (hasDetail) ANIME_TABLET_LIST_WEIGHT else 1f).fillMaxHeight()
                         .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility),
                 ) {
+                    // 345：左侧恒为番剧首页列表，内容与 subject 无关。原来用 AnimatedContent(targetState=state.subject)
+                    // 会在 subject 由 null→非null 的过渡帧里同时组合「旧内容(null)」和「新内容(非null)」，
+                    // 两帧都注册同一个 SaveableStateProvider("wide-catalog") →
+                    // IllegalArgumentException: Key wide-catalog was used multiple times → 平板上点番剧闪退。
+                    // 改成固定 targetState=Unit（不再随 subject 切换），只保留单一内容节点，同时仍提供
+                    // AnimatedVisibilityScope 供内部 sharedElement 使用。
                     AnimatedContent(
-                        targetState = state.subject,
+                        targetState = Unit,
                         modifier = Modifier.fillMaxSize(),
-                        contentKey = { it?.id ?: 0 },
                         label = "tablet-anime-list",
                     ) {
                         val visibility = this
                         catalogStateHolder.SaveableStateProvider("wide-catalog") {
-                            AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility, bottomClearance)
+                            AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility, bottomClearance, enableNavTransition = false)
                         }
                     }
                 }
