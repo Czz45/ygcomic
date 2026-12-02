@@ -30,6 +30,7 @@
     <string name="anime_loading_video">正在加载本集…</string>
     <string name="anime_switching_source">当前源播放失败，正在换源…</string>
     <string name="anime_no_playable_source">没有可播放的同集片源。</string>
+    <string name="anime_no_anich_match">该番在 AniCh 未匹配到可播放资源，可换个名称或用别的番试试。</string>
     <string name="anime_current_source">当前：%1$s</string>
     <string name="anime_retry">重试</string>
     <string name="anime_play">播放</string>

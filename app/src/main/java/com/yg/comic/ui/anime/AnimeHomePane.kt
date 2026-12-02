@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +27,13 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,12 +60,13 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import com.yg.comic.R
+import com.yg.comic.anime.AniChTag
+import com.yg.comic.anime.AnimeBrowseState
 import com.yg.comic.anime.AnimeUiState
 import com.yg.comic.anime.AnimeViewModel
 import com.yg.comic.anime.BangumiMode
 import com.yg.comic.anime.BangumiTitle
 import com.yg.comic.ui.NAV_MS
-import java.util.Locale
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
@@ -73,8 +77,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /**
  * 337 番剧首页（按 AniCh 结构重做）：顶部「搜索番剧 + 放送日历」、横向 tabs
  * （最近更新 / 推荐 / 索引 / 分类 / 标签）、大图轮播、热门番剧三列海报网格。
- * 数据全部来自 AniCh 真实接口（最近更新=latest、热门=list?type=tv）；
- * 没有真实数据的档位（索引/分类/标签）显示空态，绝不硬编假数据。
+ * 339：五档全部接 AniCh 真实接口——最近更新=latest、推荐=list?type=tv、
+ * 索引=list?type/lang/year、分类=tag?type=genre、标签=tag?type=mark，点分类/标签进对应 list。
+ * 缺数据的筛选显示空态，绝不硬编假数据。
  */
 @Composable
 internal fun AnimeHomePane(
@@ -87,6 +92,7 @@ internal fun AnimeHomePane(
     bottomClearance: Dp = 0.dp,
 ) {
     val catalog = state.catalog
+    val browse by vm.browse.collectAsState()
     // 338：手机布局下顶部有 HomeScreen 的「小说/听书/漫画/短剧/番剧」横条（≈48dp）盖在本页之上，
     // 本页父级已做过状态栏 inset，这里再让出一条 tab 高度，避免搜索框被压住、文字重影。
     val topTabInset = if (LocalConfiguration.current.screenWidthDp < 600) 48.dp else 0.dp
@@ -105,6 +111,15 @@ internal fun AnimeHomePane(
     LaunchedEffect(Unit) {
         if (!searchMode && state.homeRecent.isEmpty() && state.homePopular.isEmpty() && !state.homeLoading) {
             vm.loadHome()
+        }
+    }
+    // 339：切到某档时按需拉该档真实数据（推荐/索引/分类标签）。
+    LaunchedEffect(tab, calendarOpen, searchMode) {
+        if (searchMode || calendarOpen) return@LaunchedEffect
+        when (tab) {
+            1 -> vm.loadRecommend()
+            2 -> vm.loadIndex()
+            3, 4 -> vm.loadTags()
         }
     }
 
@@ -209,19 +224,154 @@ internal fun AnimeHomePane(
                 }
             }
             tab == 1 -> {
+                if (browse.recommend.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel(stringResource(R.string.anime_home_tab_recommend)) }
+                }
+                items(browse.recommend, key = { "rec-${it.id}" }) { title ->
+                    HomePosterCard(title, shared, visibility) { vm.openRankedSubject(title) }
+                }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    AnimeSummary(stringResource(R.string.anime_home_empty_section), announce = true)
+                    HomeTabStatus(browse.recommend.isEmpty(), browse.recommendLoading, browse.recommendFailed) { vm.loadRecommend(force = true) }
+                }
+            }
+            tab == 2 -> {
+                item(span = { GridItemSpan(maxLineSpan) }) { IndexFilterBar(browse, vm) }
+                items(browse.indexItems, key = { "idx-${it.id}" }) { title ->
+                    HomePosterCard(title, shared, visibility) { vm.openRankedSubject(title) }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    HomeTabStatus(browse.indexItems.isEmpty(), browse.indexLoading, browse.indexFailed) { vm.loadIndex(force = true) }
+                }
+            }
+            (tab == 3 || tab == 4) && browse.tagListOpen -> {
+                item(span = { GridItemSpan(maxLineSpan) }) { TagListHeader(browse.tagListTitle) { vm.closeTagList() } }
+                items(browse.tagListItems, key = { "tl-${it.id}" }) { title ->
+                    HomePosterCard(title, shared, visibility) { vm.openSubject(title) }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    HomeTabStatus(browse.tagListItems.isEmpty(), browse.tagListLoading, browse.tagListFailed) { vm.retryTagList() }
+                }
+            }
+            tab == 3 -> {
+                item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel(stringResource(R.string.anime_home_tab_category)) }
+                items(browse.genreTags, key = { "gt-${it.name}" }) { tag ->
+                    TagCard(tag) { vm.openTagList("genre", tag.name) }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    HomeTabStatus(browse.genreTags.isEmpty(), browse.tagsLoading, browse.tagsFailed) { vm.loadTags(force = true) }
                 }
             }
             else -> {
+                item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel(stringResource(R.string.anime_home_tab_tag)) }
+                items(browse.markTags, key = { "mt-${it.name}" }) { tag ->
+                    TagCard(tag) { vm.openTagList("mark", tag.name) }
+                }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    AnimeSummary(stringResource(R.string.anime_home_empty_section), announce = true)
+                    HomeTabStatus(browse.markTags.isEmpty(), browse.tagsLoading, browse.tagsFailed) { vm.loadTags(force = true) }
                 }
             }
         }
 
         item(span = { GridItemSpan(maxLineSpan) }) {
             AnimeButton(stringResource(R.string.anime_import_sources), enabled = !state.busy, onClick = onImport)
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(text, style = MiuixTheme.textStyles.title3, modifier = Modifier.padding(top = 4.dp))
+}
+
+/** 索引筛选：平台 / 年份（bgm 公开库真实支持的维度；bgm 没有语言筛选，故不提供）。 */
+@Composable
+private fun IndexFilterBar(browse: AnimeBrowseState, vm: AnimeViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterRow(
+            "平台",
+            listOf("" to "全部", "TV" to "TV", "WEB" to "WEB", "OVA" to "OVA", "剧场版" to "剧场版"),
+            browse.indexType,
+        ) { vm.setIndexType(it) }
+        FilterRow(
+            "年份",
+            listOf(0 to "全部", 2026 to "2026", 2025 to "2025", 2024 to "2024", 2023 to "2023",
+                2022 to "2022", 2021 to "2021", 2020 to "2020", 2018 to "2018", 2015 to "2015")
+                .map { it.first.toString() to it.second },
+            browse.indexYear.toString(),
+        ) { vm.setIndexYear(it.toIntOrNull() ?: 0) }
+    }
+}
+
+@Composable
+private fun FilterRow(
+    label: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onPick: (String) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        options.forEach { (value, text) ->
+            AnimeButton(text, primary = selected == value, enabled = selected != value) { onPick(value) }
+        }
+    }
+}
+
+@Composable
+private fun TagListHeader(title: String, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = MiuixTheme.colorScheme.primary)
+        }
+        Text(title, style = MiuixTheme.textStyles.title3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun TagCard(tag: AniChTag, onClick: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth(), onClick = onClick) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                HomeCover(tag.image, tag.name, Modifier.fillMaxSize())
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))),
+                    ),
+                )
+                Text(
+                    tag.name, color = Color.White, style = MiuixTheme.textStyles.body2,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
+                )
+            }
+            Text(
+                "${tag.count} 部",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeTabStatus(empty: Boolean, loading: Boolean, failed: Boolean, retry: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            loading -> CircularProgressIndicator()
+            failed -> {
+                AnimeSummary(stringResource(R.string.anime_catalog_failed), announce = true)
+                AnimeButton(stringResource(R.string.anime_retry)) { retry() }
+            }
+            empty -> AnimeSummary(stringResource(R.string.anime_home_empty_section), announce = true)
         }
     }
 }

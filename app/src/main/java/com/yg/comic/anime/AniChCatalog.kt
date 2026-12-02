@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,6 +41,9 @@ internal interface AniChEndpointCache {
     fun readRefreshedAt(): Long
     fun writeRefreshedAt(at: Long)
 }
+
+/** AniCh `/bangumi/tag` 返回的分类/标签项（名称 + 作品数 + 配图）。 */
+internal data class AniChTag(val name: String, val count: Int, val image: String?)
 
 internal class AniChCatalog(
     private val engine: AnimeEngine,
@@ -209,6 +214,81 @@ internal class AniChCatalog(
             error = com.yg.comic.diagnostics.diagError(lastError ?: IOException("anich_search_exhausted"))))
         // 实测：AniCh 查无结果也返回 500 unauthorized → 走到这里多半是"没这个番"，
         // 但只要有域名是成功响应的，就当真空结果；全都报错才交给上层回退 bgm。
+        if (succeeded > 0) emptyList() else null
+    }
+
+    /**
+     * AniCh 列表接口 `/bangumi/list`（pb，与 latest 同解码），支持类型/语言/年份/分类/标签筛选与分页。
+     * 索引=type/lang/year，分类点进去=genre，标签点进去=mark。
+     * 返回 null=所有域名都失败；空表=接口正常但该筛选无内容（翻到底/空分类）。
+     */
+    suspend fun listOrNull(
+        skip: Int = 0,
+        type: String? = null,
+        lang: String? = null,
+        year: Int? = null,
+        genre: String? = null,
+        mark: String? = null,
+    ): List<BangumiTitle>? = withContext(Dispatchers.IO) {
+        val enc = { v: String -> java.net.URLEncoder.encode(v, "UTF-8") }
+        val query = buildString {
+            append("skip=").append(skip.coerceAtLeast(0))
+            type?.takeIf { it.isNotBlank() }?.let { append("&type=").append(enc(it)) }
+            lang?.takeIf { it.isNotBlank() }?.let { append("&lang=").append(enc(it)) }
+            year?.takeIf { it > 0 }?.let { append("&year=").append(it) }
+            genre?.takeIf { it.isNotBlank() }?.let { append("&genre=").append(enc(it)) }
+            mark?.takeIf { it.isNotBlank() }?.let { append("&mark=").append(enc(it)) }
+        }
+        val path = "/bangumi/list?$query"
+        var lastError: Exception? = null
+        var succeeded = 0
+        for (base in endpoints) {
+            try {
+                val url = "${base.trimEnd('/')}$path"
+                val titles = engine.anichDecodeList(bytesToJson(getBytes(client, url, "application/octet-stream")))
+                succeeded++
+                if (titles.isNotEmpty()) {
+                    record(DiagEvent(DiagModule.ANIME, DiagPhase.CATALOG_ROUTE, count = titles.size))
+                    return@withContext titles.map { it.toBangumiTitle() }
+                }
+                lastError = IOException("anich_empty_list")
+            } catch (e: Exception) {
+                lastError = e
+                // 实测：AniCh 某些空筛选（无数据的年份/语言）也返回 500 → 视为"端点可达但空"。
+                if (e.message == "anich_http_500") succeeded++
+            }
+        }
+        record(DiagEvent(DiagModule.ANIME, DiagPhase.CATALOG_ROUTE, count = 0,
+            error = com.yg.comic.diagnostics.diagError(lastError ?: IOException("anich_list_exhausted"))))
+        if (succeeded > 0) emptyList() else null
+    }
+
+    /**
+     * AniCh 分类/标签：`/bangumi/tag?type=genre|mark&skip=`，返回 JSON 数组 [{name,count,image}]。
+     * 分类页=genre、标签页=mark。返回 null=全域名失败；空表=无数据。
+     */
+    suspend fun tagsOrNull(type: String, skip: Int = 0): List<AniChTag>? = withContext(Dispatchers.IO) {
+        val safeType = if (type == "mark") "mark" else "genre"
+        var lastError: Exception? = null
+        var succeeded = 0
+        for (base in endpoints) {
+            try {
+                val url = "${base.trimEnd('/')}/bangumi/tag?type=$safeType&skip=${skip.coerceAtLeast(0)}"
+                val text = getText(client, url, "application/json")
+                val tags = json.parseToJsonElement(text).jsonArray.mapNotNull { el ->
+                    val o = el.jsonObject
+                    val name = o["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    AniChTag(name, o["count"]?.jsonPrimitive?.intOrNull ?: 0, o["image"]?.jsonPrimitive?.contentOrNull)
+                }
+                succeeded++
+                return@withContext tags
+            } catch (e: Exception) {
+                lastError = e
+                if (e.message == "anich_http_500") succeeded++
+            }
+        }
+        record(DiagEvent(DiagModule.ANIME, DiagPhase.CATALOG_ROUTE, count = 0,
+            error = com.yg.comic.diagnostics.diagError(lastError ?: IOException("anich_tag_exhausted"))))
         if (succeeded > 0) emptyList() else null
     }
 

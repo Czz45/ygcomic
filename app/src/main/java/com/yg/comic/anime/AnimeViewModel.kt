@@ -89,6 +89,29 @@ internal data class AnimeUiState(
     val hasSources get() = sourceCount > 0 || enabledRuleCount > 0
 }
 
+/** 339 番剧首页「推荐/索引/分类/标签」四档浏览状态（单独一条流，避免每次 copy 主 AnimeUiState）。 */
+internal data class AnimeBrowseState(
+    val recommend: List<BangumiTitle> = emptyList(),
+    val recommendLoading: Boolean = false,
+    val recommendFailed: Boolean = false,
+    val indexItems: List<BangumiTitle> = emptyList(),
+    val indexLoading: Boolean = false,
+    val indexFailed: Boolean = false,
+    val indexType: String = "",
+    val indexLang: String = "",
+    val indexYear: Int = BangumiCatalog.today().year,
+    val genreTags: List<AniChTag> = emptyList(),
+    val markTags: List<AniChTag> = emptyList(),
+    val tagsLoading: Boolean = false,
+    val tagsFailed: Boolean = false,
+    val tagListOpen: Boolean = false,
+    val tagListKind: String = "genre",
+    val tagListTitle: String = "",
+    val tagListItems: List<BangumiTitle> = emptyList(),
+    val tagListLoading: Boolean = false,
+    val tagListFailed: Boolean = false,
+)
+
 /** Network/catalog IO runs off main. Player callbacks and history mutations stay ordered on main. */
 @MainThread
 internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
@@ -106,6 +129,8 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
     private var probeRetryEpisode: AnimeEpisode? = null
     private val _state = MutableStateFlow(AnimeUiState())
     val state = _state.asStateFlow()
+    private val _browse = MutableStateFlow(AnimeBrowseState())
+    val browse = _browse.asStateFlow()
 
     private var config: AnimeConfig? = null
     private var knownRules: JsonObject? = null
@@ -210,6 +235,98 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+    // ── 339 番剧首页四档（推荐/索引/分类/标签）：全部走 AniCh 真实接口，不造假 ──
+    fun loadRecommend(force: Boolean = false) {
+        val cur = _browse.value
+        if (cur.recommendLoading) return
+        if (!force && cur.recommend.isNotEmpty()) return
+        _browse.update { it.copy(recommendLoading = true, recommendFailed = false) }
+        viewModelScope.launch {
+            // 339-C：推荐改用 bgm 公开库全年代评分榜（真实 ranking），不再复用 AniCh latest。
+            val page = runCatching { withContext(Dispatchers.IO) { catalog.rank(0, 30) } }.getOrNull()
+            _browse.update {
+                it.copy(recommendLoading = false, recommend = page?.items ?: it.recommend,
+                    recommendFailed = page == null)
+            }
+        }
+    }
+
+    fun loadIndex(force: Boolean = false) {
+        val cur = _browse.value
+        if (cur.indexLoading) return
+        if (!force && cur.indexItems.isNotEmpty()) return
+        _browse.update { it.copy(indexLoading = true, indexFailed = false) }
+        val platform = cur.indexType.ifBlank { null }
+        val year = cur.indexYear
+        viewModelScope.launch {
+            // 339-C：索引改用 bgm 公开库按「年份 + 平台 tag」真实筛选（search 接口 filter.tag 生效）。
+            val page = runCatching {
+                withContext(Dispatchers.IO) { catalog.index(0, year = year, platform = platform, limit = 30) }
+            }.getOrNull()
+            _browse.update { it.copy(indexLoading = false, indexItems = page?.items ?: emptyList(), indexFailed = page == null) }
+        }
+    }
+
+    fun setIndexType(type: String) {
+        if (_browse.value.indexType == type) return
+        _browse.update { it.copy(indexType = type) }
+        loadIndex(force = true)
+    }
+
+    fun setIndexLang(lang: String) {
+        if (_browse.value.indexLang == lang) return
+        _browse.update { it.copy(indexLang = lang) }
+        loadIndex(force = true)
+    }
+
+    fun setIndexYear(year: Int) {
+        if (_browse.value.indexYear == year) return
+        _browse.update { it.copy(indexYear = year) }
+        loadIndex(force = true)
+    }
+
+    fun loadTags(force: Boolean = false) {
+        val cur = _browse.value
+        if (cur.tagsLoading) return
+        if (!force && (cur.genreTags.isNotEmpty() || cur.markTags.isNotEmpty())) return
+        _browse.update { it.copy(tagsLoading = true, tagsFailed = false) }
+        viewModelScope.launch {
+            val g = runCatching { anichCatalog.tagsOrNull("genre") }.getOrNull()
+            val m = runCatching { anichCatalog.tagsOrNull("mark") }.getOrNull()
+            _browse.update {
+                it.copy(
+                    tagsLoading = false,
+                    genreTags = g ?: it.genreTags,
+                    markTags = m ?: it.markTags,
+                    tagsFailed = g == null && m == null,
+                )
+            }
+        }
+    }
+
+    fun openTagList(kind: String, name: String) {
+        _browse.update {
+            it.copy(tagListOpen = true, tagListKind = kind, tagListTitle = name,
+                tagListLoading = true, tagListFailed = false, tagListItems = emptyList())
+        }
+        viewModelScope.launch {
+            val r = runCatching {
+                if (kind == "mark") anichCatalog.listOrNull(skip = 0, mark = name)
+                else anichCatalog.listOrNull(skip = 0, genre = name)
+            }.getOrNull()
+            _browse.update { it.copy(tagListLoading = false, tagListItems = r ?: emptyList(), tagListFailed = r == null) }
+        }
+    }
+
+    fun retryTagList() {
+        val cur = _browse.value
+        if (cur.tagListTitle.isNotBlank()) openTagList(cur.tagListKind, cur.tagListTitle)
+    }
+
+    fun closeTagList() {
+        _browse.update { it.copy(tagListOpen = false, tagListItems = emptyList(), tagListTitle = "") }
+    }
+
     fun browse(mode: BangumiMode, query: String = "", weekday: Int = _state.value.catalog.weekday) {
         loadCatalog(AnimeCatalogState(mode = mode, query = query.trim().take(160), weekday = weekday), false)
     }
@@ -294,6 +411,39 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
             openAniChSubject(title)
         } else {
             findSites(title)
+        }
+    }
+
+    /**
+     * 339-C：点「推荐 / 索引」的 bgm 条目 → 用番名去 AniCh 搜索匹配可播放番剧。
+     * 命中：切到 AniCh 条目、走 AniCh 播放链路（自动进第一集/续播集）；
+     * 未命中：给明确提示（不空态、不造假），停在播放页可重试。
+     */
+    fun openRankedSubject(title: BangumiTitle, coverOrigin: CoverRect? = null) {
+        locateJob?.cancel()
+        cancelSites()
+        closePlayer()
+        _state.update { it.copy(subject = title, detailChapters = AnimeDetailChapters(), show = null,
+            sites = emptyMap(), findingSiteFailed = false, problem = null, autoEnterPlay = true,
+            searchingSites = true, coverOrigin = coverOrigin) }
+        detailChapterJob?.cancel()
+        detailChapterJob = viewModelScope.launch {
+            val names = (listOf(title.title) + title.original).filter { it.isNotBlank() }.distinct()
+            var matched: BangumiTitle? = null
+            for (name in names) {
+                val hits = runCatching { withContext(Dispatchers.IO) { anichCatalog.searchOrNull(name) } }.getOrNull()
+                matched = hits?.firstOrNull()
+                if (matched != null) break
+            }
+            if (matched == null) {
+                _state.update { it.copy(searchingSites = false, findingSiteFailed = false,
+                    problem = R.string.anime_no_anich_match) }
+                return@launch
+            }
+            // 命中：把 subject 换成 AniCh 条目（id 换成 AniCh id），交给 AniCh 播放链路。
+            _state.update { it.copy(subject = matched) }
+            detailSelection.open(matched.id)
+            openAniChSubject(matched)
         }
     }
 

@@ -150,6 +150,41 @@ internal class BangumiCatalog(
         return page(fetch(Request.Builder().url(url)), offset)
     }
 
+    /**
+     * 339-C「推荐」：bgm 全年代评分榜（GET /v0/subjects?type=2&sort=rank 分页）。
+     * 与「最近更新」（AniCh latest）明确区分，是 bgm 公开库的真实 ranking，不拿 latest 凑数。
+     */
+    suspend fun rank(offset: Int = 0, limit: Int = 30): BangumiPage {
+        val url = host.newBuilder().addPathSegments("v0/subjects")
+            .addQueryParameter("type", "2").addQueryParameter("sort", "rank")
+            .addQueryParameter("limit", limit.toString())
+            .addQueryParameter("offset", offset.toString()).build()
+        return page(fetch(Request.Builder().url(url)), offset)
+    }
+
+    /**
+     * 339-C「索引」：bgm 按年份 + 平台标签做真实筛选（POST /v0/search/subjects，
+     * filter.tag + filter.air_date）。bgm 的 /v0/subjects 不支持 tag 过滤，
+     * 只有 search 接口的 filter.tag 生效，这里走它保证「筛选」是真的。
+     */
+    suspend fun index(offset: Int = 0, year: Int = 0, platform: String? = null, limit: Int = 30): BangumiPage {
+        val filterObj = buildJsonObject {
+            put("type", buildJsonArray { add(JsonPrimitive(2)) })
+            val tag = platform?.trim().orEmpty()
+            if (tag.isNotEmpty()) put("tag", buildJsonArray { add(JsonPrimitive(tag)) })
+            if (year > 0) put("air_date", buildJsonArray {
+                add(JsonPrimitive(">=$year-01-01"))
+                add(JsonPrimitive("<${year + 1}-01-01"))
+            })
+        }
+        val body = buildJsonObject {
+            put("keyword", "")
+            put("sort", "rank")
+            put("filter", filterObj)
+        }.toString()
+        return page(postSubjects(body, offset, limit), offset)
+    }
+
     suspend fun detail(id: Int): BangumiTitle {
         val url = host.newBuilder().addPathSegments("v0/subjects/$id").build()
         return parseTitle(fetch(Request.Builder().url(url))) ?: throw IOException("invalid subject")
@@ -240,6 +275,31 @@ internal class BangumiCatalog(
                 continuation.resume(result)
             }
         })
+    }
+
+    /** POST /v0/search/subjects：按 hosts 顺序试，返回首个成功 JSON（供 index 的 tag/年份筛选）。 */
+    private suspend fun postSubjects(body: String, offset: Int, limit: Int): JsonElement {
+        val reqBody = body.toRequestBody("application/json".toMediaType())
+        var lastError: Exception? = null
+        for ((index, candidate) in hosts.withIndex()) {
+            try {
+                val url = candidate.newBuilder().addPathSegments("v0/search/subjects")
+                    .addQueryParameter("limit", limit.toString())
+                    .addQueryParameter("offset", offset.toString()).build()
+                val request = Request.Builder().url(url).post(reqBody)
+                    .header("User-Agent", "Czz45/YGComic (Android; https://github.com/Czz45)")
+                    .header("Accept", "application/json").build()
+                val result = fetchOnce(request)
+                if (result.isSuccess) return result.getOrThrow()
+                lastError = result.exceptionOrNull() as? Exception
+            } catch (e: Exception) {
+                lastError = e
+            }
+            if (index + 1 < hosts.size) {
+                record(DiagEvent(DiagModule.ANIME, DiagPhase.CATALOG_ROUTE, count = index + 2))
+            }
+        }
+        throw lastError ?: IOException("catalog exhausted")
     }
 
     private fun page(root: JsonElement, offset: Int): BangumiPage {
