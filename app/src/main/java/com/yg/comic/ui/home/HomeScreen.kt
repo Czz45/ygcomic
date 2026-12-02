@@ -62,10 +62,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.blur.ProgressiveBlur
+import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
-import top.yukonga.miuix.kmp.material.EdgeStrokes
-import top.yukonga.miuix.kmp.material.GlassShape
+import androidx.compose.ui.graphics.RectangleShape
 
 // 源图标首字色块调色板（与书源页图源卡一致）。
 private val HOME_SOURCE_ICON_PALETTE = listOf(
@@ -1080,10 +1080,12 @@ internal fun HomeScreen(
         // 播放页在 NavDisplay 内全屏铺满（含状态栏/导航栏），且不改变其它分类 tab 的布局高度，
         // 转场时背后的番剧目录保持原位不重排、不露黑边。
         if (selectedHomeTab == 4) {
-            // 340：番剧顶部横条改成与书架「资源库」同款玻璃模糊（progressive glass）。
-            // 做法与 ShelfScreen 一致：AnimePane 内容用 layerBackdrop 录制成背景层，
-            // 顶部横条用 glassPanel 对该背景层做磨砂虚化——内容从下方滚过时是虚化而非不透明色块，
-            // 也不再"重影"。不支持硬件模糊（isRuntimeShaderSupported=false）时回退到不透明底。
+            // 342：番剧顶部横条改成与书架「资源库」同款「无边界渐变磨砂」。
+            // 做法与 ShelfScreen 的 progressiveBlur 一致：AnimePane 内容用 layerBackdrop 录制成背景层，
+            // 顶部横条用 progressiveTextureBlur 对背景层做「上模糊→下清晰」的连续过渡——
+            // 没有矩形硬边/描边/阴影，内容从下方滚过时是逐渐虚化而非固定玻璃块，顶部也无突兀边界。
+            // 只让出状态栏顶部 inset（.only(Top)），避免底部导航栏 inset 把横条撑高盖住搜索框。
+            // 不支持硬件模糊（isRuntimeShaderSupported=false）时回退到不透明底。
             val animeSupportsGlass = isRuntimeShaderSupported()
             val animeBackdrop = rememberLayerBackdrop()
             AnimePane(
@@ -1097,15 +1099,17 @@ internal fun HomeScreen(
             if (!animePlayerActive) {
                 val barModifier = Modifier.fillMaxWidth()
                     .then(
-                        if (animeSupportsGlass) Modifier.glassPanel(
+                        if (animeSupportsGlass) Modifier.progressiveTextureBlur(
                             backdrop = animeBackdrop,
-                            shape = GlassShape(0.dp),
-                            stroke = EdgeStrokes.SmallLight,
-                            shading = false,
-                            fallback = Modifier.background(MiuixTheme.colorScheme.surface),
+                            shape = RectangleShape,
+                            blurRadius = 28f,
+                            gradient = ProgressiveBlur.Top,
+                            noiseCoefficient = 0f,
                         ) else Modifier.background(MiuixTheme.colorScheme.surface)
                     )
-                    .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Top)
+                    )
                 Box(barModifier) {
                     ContentTypeTabs(homeTabs, homeTabs.getOrElse(selectedHomeTab) { homeTabs.first() }, onSelect = { onHomeTabChange(homeTabs.indexOf(it)) })
                 }
