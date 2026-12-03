@@ -286,13 +286,16 @@ private fun AnimeDetailEpisodeGroup(show: com.yg.comic.anime.AnimeShow, state: A
     shelf: AnimeShelfStore, saved: Boolean) {
     val roadGroups = show.episodes.groupBy { it.roadIndex }
     val roads = roadGroups.keys.sortedWith(compareBy { it ?: 0 })
-    var selectedRoad by rememberSaveable { mutableStateOf(roads.firstOrNull()) }
+    var selectedRoad by rememberSaveable(show.key) {
+        mutableStateOf(vm.preferredDetailRoad(show.key) ?: roads.firstOrNull())
+    }
     val episodes = roadGroups[selectedRoad] ?: roadGroups.getValue(roads.first())
     if (roads.size > 1) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(roads) { road ->
                 if (road != null) AnimeButton(stringResource(R.string.anime_episode_road, road), primary = road == selectedRoad) {
                     selectedRoad = road
+                    vm.rememberDetailRoad(show.key, road)
                 }
             }
         }

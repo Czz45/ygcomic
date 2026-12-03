@@ -20,8 +20,13 @@ internal class AnimeDetailSelection {
     private var subject: Int? = null
     private var generation = 0L
     private val autoTried = mutableSetOf<String>()
+    // 346：每部番详情页选中的线路（roadIndex），换集/返回不重置。
+    private val roadPrefs = mutableMapOf<String, Int>()
     var current = AnimeDetailChapters()
         private set
+
+    fun rememberRoad(showKey: String, road: Int) { roadPrefs[showKey] = road }
+    fun preferredRoad(showKey: String): Int? = roadPrefs[showKey]
 
     fun open(id: Int) { close(); subject = id }
 

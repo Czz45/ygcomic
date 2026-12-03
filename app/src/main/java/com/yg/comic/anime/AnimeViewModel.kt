@@ -125,6 +125,10 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
     private var chapterDiagnostic: Pair<String, String>? = null
     private var playerDiagnostic: Pair<Long, String>? = null
     private var unresolvedEpisode: AnimeEpisode? = null
+    // 346：同一部番内记住用户选中的线路（用稳定 lineIndex，不用会随集数变化的 sourceId）。
+    // 换集/连播时优先沿用；退出该番/换番时清空。
+    private var preferredLineShowKey: String? = null
+    private var preferredLineIndex: Int? = null
     // 300 修复②：自动探测清过 pageUrl 的集只用于自动流程；另存一份原始带 pageUrl 的集，供用户手动重试重新解析。
     private var probeRetryEpisode: AnimeEpisode? = null
     private val _state = MutableStateFlow(AnimeUiState())
@@ -401,6 +405,7 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
         locateJob?.cancel()
         cancelSites()
         closePlayer()
+        clearLinePreference()
         detailSelection.open(title.id)
         _state.update { it.copy(subject = title, detailChapters = detailSelection.current, show = null,
             sites = emptyMap(), findingSiteFailed = false, problem = null, autoEnterPlay = autoEnterPlay,
@@ -423,6 +428,7 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
         locateJob?.cancel()
         cancelSites()
         closePlayer()
+        clearLinePreference()
         _state.update { it.copy(subject = title, detailChapters = AnimeDetailChapters(), show = null,
             sites = emptyMap(), findingSiteFailed = false, problem = null, autoEnterPlay = true,
             searchingSites = true, coverOrigin = coverOrigin) }
@@ -516,6 +522,7 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
         locateJob?.cancel()
         cancelSites()
         closePlayer()
+        clearLinePreference()
         probeJob?.cancel()
         probeJob = null
         _state.update { it.copy(subject = null, detailChapters = detailSelection.current, show = null,
@@ -967,7 +974,23 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
         session.select(episode.key)
         unresolvedEpisode = episode.takeIf { it.variants.any { variant -> variant.pageUrl != null } }
         _state.update { it.copy(episode = episode, problem = null) }
-        prepareEpisode(episode, session.options(sourceId).copy(positionMs = positionMs), existing)
+        // 346：本次没有显式指定线路（如换集/连播）时，沿用用户在该番里选中的线路，按 lineIndex 映射到本集直链。
+        val effectiveSource = sourceId ?: preferredSourceIdFor(episode)
+        prepareEpisode(episode, session.options(effectiveSource).copy(positionMs = positionMs), existing)
+    }
+
+    /** 346：把该番记住的 lineIndex 映射到本集 variants 里对应的 sourceId；没记住或本集没有该线路返回 null。 */
+    private fun preferredSourceIdFor(episode: AnimeEpisode): String? {
+        if (preferredLineShowKey != episode.showKey) return null
+        val index = preferredLineIndex ?: return null
+        return episode.variants.withIndex()
+            .firstOrNull { (i, v) -> animeVariantLineIndex(v, i) == index }?.value?.sourceId
+    }
+
+    /** 346：清掉某番记住的线路偏好（退出该番/换番时调用）。 */
+    private fun clearLinePreference() {
+        preferredLineShowKey = null
+        preferredLineIndex = null
     }
 
     fun switchSite(site: AnimeShow) {
@@ -1111,10 +1134,16 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
                 diagnostic.record(trace, AnimeDiagStep.RESOLVE_READY, AnimeDiagDetail.count(realVariants.size))
                 val resolved = episode.copy(variants = realVariants)
                 _state.update { it.copy(episode = resolved) }
-                // 书架续播可能记住一条现在已不存在的线路：对不上就丢掉，退回 plan 的默认选路。
-                val effective = options.copy(
-                    manualSource = options.manualSource?.takeIf { id -> realVariants.any { it.sourceId == id } },
-                )
+                // 书架续播可能记住一条现在已不存在的线路：对不上就丢掉。
+                val explicit = options.manualSource?.takeIf { id -> realVariants.any { it.sourceId == id } }
+                // 346：没有显式线路时，沿用该番记住的 lineIndex（映射到本集直链）；本集没有该线路才回退默认。
+                val preferredSid = preferredLineIndex
+                    ?.takeIf { preferredLineShowKey == episode.showKey }
+                    ?.let { idx ->
+                        realVariants.withIndex()
+                            .firstOrNull { (i, v) -> animeVariantLineIndex(v, i) == idx }?.value?.sourceId
+                    }
+                val effective = options.copy(manualSource = explicit ?: preferredSid)
                 openAttempt(resolved, effective, trace = trace)
                 _state.update { it.copy(resolvingEpisode = false) }
             } catch (error: CancellationException) {
@@ -1128,13 +1157,22 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun switchSource(sourceId: String) {
+    fun switchSource(sourceId: String, lineIndex: Int? = null) {
         val current = _state.value
         val episode = current.episode ?: return
+        // 346：记住用户在番内选中的线路（稳定 lineIndex），下一集/连播沿用；退出该番/换番清空。
+        if (lineIndex != null) {
+            preferredLineShowKey = episode.showKey
+            preferredLineIndex = lineIndex
+        }
         if (sourceId == current.attempt?.target?.sourceId) return
         saveActive()
         prepareEpisode(episode, session.options(sourceId))
     }
+
+    /** 346：详情页记住每部番选中的线路（roadIndex），换集/返回不重置。 */
+    fun preferredDetailRoad(showKey: String): Int? = detailSelection.preferredRoad(showKey)
+    fun rememberDetailRoad(showKey: String, road: Int) = detailSelection.rememberRoad(showKey, road)
 
     fun retry() {
         val episode = _state.value.episode ?: return
@@ -1211,6 +1249,7 @@ internal class AnimeViewModel(app: Application) : AndroidViewModel(app) {
         cancelSites()
         catalogJob?.cancel()
         closePlayer()
+        clearLinePreference()
         rules.releaseSniff()
         _state.update { it.copy(detailChapters = detailSelection.current, searchingSites = false,
             retryingSites = emptySet(), catalog = it.catalog.copy(loading = false)) }

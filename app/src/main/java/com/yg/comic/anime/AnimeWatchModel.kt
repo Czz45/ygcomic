@@ -201,7 +201,19 @@ internal data class AnimeLineChip(
     val label: String,
     val quality: String,
     val current: Boolean,
+    // 346：线路的稳定序号（0 基，取自 variant 内部顺序/直链 index），跨集不变，用于记住用户选中的线路。
+    // 不用 sourceId 记忆——AniCh 的 sourceId 形如 anich:{集号}:{index}，集号变化就会变。
+    val lineIndex: Int,
 )
+
+/**
+ * 346：一条 variant 的稳定线路序号。AniCh 直链 sourceId 形如 "anich:{集号}:{index}"，
+ * 取最后一段 index（跨集稳定）；占位/其它格式（如 "anich:{集号}" 只有两段）无法解析时退回其在列表中的位置。
+ */
+internal fun animeVariantLineIndex(variant: AnimeVariant, position: Int): Int {
+    val parts = variant.sourceId.split(':')
+    return if (parts.size >= 3) parts.last().toIntOrNull() ?: position else position
+}
 
 private val ANIME_QUALITY_TOKENS = listOf(
     "2160p", "4k", "uhd", "1080p", "fhd", "720p", "480p", "360p",
@@ -256,9 +268,9 @@ internal fun animeLineChips(
 ): List<AnimeLineChip> {
     val seen = LinkedHashMap<String, AnimeLineChip>()
     var line = 0
-    variants.forEach { v ->
+    variants.forEachIndexed { position, v ->
         val dedupKey = v.mediaUrl.ifBlank { v.sourceId }
-        if (seen.containsKey(dedupKey)) return@forEach
+        if (seen.containsKey(dedupKey)) return@forEachIndexed
         line += 1
         val quality = animeVariantQuality(v.sourceName)
         val tail = animeVariantTail(v.sourceName)
@@ -271,6 +283,7 @@ internal fun animeLineChips(
             label = label,
             quality = quality,
             current = v.sourceId == playingSourceId,
+            lineIndex = animeVariantLineIndex(v, position),
         )
     }
     return seen.values.toList()

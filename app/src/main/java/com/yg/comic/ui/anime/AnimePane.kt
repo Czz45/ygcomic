@@ -704,7 +704,7 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
                             items(lineChips, key = { it.sourceId }) { line ->
                                 WatchChip(text = line.label,
                                     current = line.current,
-                                    enabled = !state.switchingSite) { vm.switchSource(line.sourceId) }
+                                    enabled = !state.switchingSite) { vm.switchSource(line.sourceId, line.lineIndex) }
                             }
                         } else {
                             items(roads, key = { it.key }) { road ->
@@ -832,7 +832,7 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
                     items(lineChips, key = { it.sourceId }) { line ->
                         WatchChip(text = line.label, current = line.current,
                             enabled = !state.switchingSite) {
-                            vm.switchSource(line.sourceId)
+                            vm.switchSource(line.sourceId, line.lineIndex)
                             expansion = expansion.dismissSources()
                         }
                     }
