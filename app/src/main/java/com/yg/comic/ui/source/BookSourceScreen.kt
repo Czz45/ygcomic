@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,7 +21,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import coil3.compose.AsyncImage
+import com.yg.comic.R
+import com.yg.comic.anime.KazumiViewModel
+import com.yg.comic.ui.anime.KazumiRepositoryPage
+import com.yg.comic.ui.anime.kazumiSourceItems
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
@@ -99,14 +105,19 @@ fun BookSourceScreen(
     // Mihon 图源页：聚合卡展开态（按 packageName，一个 APK 一张卡）。
     var mihonExpandedPkgs by remember { mutableStateOf(setOf<String>()) }
 
-    // ===== 项目切换：开源阅读 / 异次元 / Mihon，各自独立互不混 =====
-    // 0=开源阅读(legado) 1=异次元(yiciyuan) 2=Mihon(扩展)
-    val projectTabs = listOf("开源阅读", "异次元", "Mihon")
-    var selectedProject by remember { mutableIntStateOf(0) }
+    val projectTabs = listOf("开源阅读", "异次元", "Mihon", stringResource(R.string.anime_shelf_filter))
+    val animeProject = projectTabs.lastIndex
+    var selectedProject by rememberSaveable { mutableIntStateOf(0) }
+    var showKazumi by rememberSaveable { mutableStateOf(false) }
+    val kazumiVm = if (selectedProject == animeProject) {
+        val app = LocalContext.current.applicationContext as android.app.Application
+        viewModel<KazumiViewModel> { KazumiViewModel(app) }
+    } else null
     // 当前项目对应的源列表：所有列表/分组/统计/勾选都基于它，切项目即换数据源。
     val projectSources = when (selectedProject) {
         1 -> yiciyuanSources
         2 -> mihonSources
+        animeProject -> emptyList()
         else -> legadoSources
     }
     // 切项目时把会串味的状态一次性清掉：批量勾选、搜索词、分组筛选、通网筛选、
@@ -237,6 +248,11 @@ fun BookSourceScreen(
         if (message.isNotBlank()) { kotlinx.coroutines.delay(2500); vm.clearMessage() }
     }
 
+    if (showKazumi && kazumiVm != null) {
+        KazumiRepositoryPage(kazumiVm, onBack = { showKazumi = false; kazumiVm.clearProblem() })
+        return
+    }
+
     Box(Modifier.fillMaxSize()) {
     Scaffold { _ ->
         LazyColumn(
@@ -283,6 +299,11 @@ fun BookSourceScreen(
                         }
                     }
                 }
+            }
+
+            if (kazumiVm != null) {
+                kazumiSourceItems(kazumiVm) { showKazumi = true }
+                return@LazyColumn
             }
 
             // ===== 统计文字 + 四段进度条：常显，不随检测面板折叠 =====

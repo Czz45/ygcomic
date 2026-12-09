@@ -49,7 +49,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yg.comic.R
+import com.yg.comic.anime.AnimeShelfStore
+import com.yg.comic.ui.anime.AnimeShelfCard
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -77,6 +82,7 @@ import top.yukonga.miuix.kmp.window.WindowCascadingListPopup
 import top.yukonga.miuix.kmp.window.WindowDialog
 
 private val FILTERS = listOf("全部", "漫画", "小说", "短剧", "音乐")
+private const val ANIME_FILTER = "番剧"
 
 /**
  * 书架网格的一层快照。作为文件夹飞出 AnimatedContent 的 targetState：
@@ -90,11 +96,13 @@ private data class ShelfLayer(
 )
 
 @Composable
-fun ShelfScreen(
+internal fun ShelfScreen(
     repo: BookRepository,
     store: SettingsStore,
     nav: NavController,
     vm: ShelfViewModel = viewModel { ShelfViewModel(repo, store) },
+    animeShelf: AnimeShelfStore,
+    onOpenAnime: (String) -> Unit,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
@@ -103,6 +111,15 @@ fun ShelfScreen(
     val path by vm.path.collectAsState()
     val filter by vm.filter.collectAsState()
     val sort by vm.sort.collectAsState()
+    val animeEntries by animeShelf.entries.collectAsStateWithLifecycle()
+    val animeLabel = stringResource(R.string.anime_shelf_filter)
+    val animeOnly = filter == ANIME_FILTER
+    val sortedAnime = remember(animeEntries, sort) {
+        when (sort) {
+            SortMode.NATURAL -> animeEntries.sortedWith(compareBy(NaturalOrder) { it.title.lowercase() })
+            SortMode.FILE_NAME -> animeEntries.sortedBy { it.title }
+        }
+    }
     val globalBooks by vm.globalBooks.collectAsState()
     val progressMap by vm.progressMap.collectAsState()
     val networkBookIds by vm.networkBookIds.collectAsState()
@@ -148,6 +165,8 @@ fun ShelfScreen(
     var renameText by remember { mutableStateOf("") }
     var mergeMode by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<Long>() }
+    val showAnime = !mergeMode && (animeOnly || filter == "全部")
+    val visibleFilters = if (path.isEmpty() && !mergeMode) FILTERS + ANIME_FILTER else FILTERS
 
     val anyDialog = longPressBook != null || longPressCollection != null || renameCollection != null
     // 系统返回键：优先逐级退出合集树；到顶层时才交还给 NavController（不拦截）。
@@ -179,8 +198,8 @@ fun ShelfScreen(
                         WindowCascadingListPopup(
                             show = showFilter,
                             entries = listOf(
-                                DropdownEntry(items = FILTERS.map { f ->
-                                    DropdownItem(text = f, selected = f == filter, onClick = {
+                                DropdownEntry(items = visibleFilters.map { f ->
+                                    DropdownItem(text = if (f == ANIME_FILTER) animeLabel else f, selected = f == filter, onClick = {
                                         vm.setFilter(f); showFilter = false
                                     })
                                 }),
@@ -218,7 +237,10 @@ fun ShelfScreen(
             }
 
             Box(Modifier.fillMaxSize().weight(1f)) {
-                if (collections.isEmpty() && books.isEmpty()) {
+                val hasAnimeCards = showAnime && path.isEmpty() && sortedAnime.isNotEmpty()
+                if (animeOnly && !hasAnimeCards) {
+                    Text(stringResource(R.string.anime_shelf_empty), Modifier.align(Alignment.Center))
+                } else if (!animeOnly && collections.isEmpty() && books.isEmpty() && !hasAnimeCards) {
                     EmptyShelf(onImport = { nav.navigate("import") })
                 } else {
                     // 文件夹飞出：以当前文件夹 id（顶层为 null）作 AnimatedContent 的 key。
@@ -235,8 +257,8 @@ fun ShelfScreen(
                     ) { targetLayer ->
                         val acScope = this  // AnimatedContent 的 scope，供 folder-* sharedBounds 配对
                         // 用快照里的数据，退出端保留了进文件夹前的旧合集卡片，旧封面才存在、才飞得起来。
-                        val layerCollections = targetLayer.collections
-                        val layerBooks = targetLayer.books
+                        val layerCollections = if (animeOnly) emptyList() else targetLayer.collections
+                        val layerBooks = if (animeOnly) emptyList() else targetLayer.books
                         val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(
                             initialFirstVisibleItemIndex = vm.gridIndex,
                             initialFirstVisibleItemScrollOffset = vm.gridOffset,
@@ -304,6 +326,11 @@ fun ShelfScreen(
                                         else -> 8f
                                     },
                                 )
+                            }
+                            if (showAnime && targetLayer.folderId == null) {
+                                items(sortedAnime, key = { "anime:${it.key}" }) { entry ->
+                                    AnimeShelfCard(entry) { onOpenAnime(entry.key) }
+                                }
                             }
                         }
                     }
@@ -733,11 +760,17 @@ private fun BookCard(
             val total = book.pageCount
             val read = progress?.pageIndex ?: 0
             // 只要有进度记录就算已读（第1章 chapterIndex=0 也应显示已读，而非「未读」）。
-            val hasRead = progress != null && total > 0
+            // 网络小说没有 total（pageCount=0），但进度记的是章号，也要显示已读，不能写「未读」
+            val isNovel = progress?.extra == "novel"
+            val hasRead = progress != null && (total > 0 || isNovel)
             val pct = if (total > 0) (((read + 1).toFloat() / total * 100).toInt()).coerceIn(0, 100) else 0
             Spacer(Modifier.height(4.dp))
             Text(
-                if (hasRead) "已读 ${read + 1}/$total 页 · $pct%" else "未读",
+                when {
+                    isNovel -> "看到第 ${read + 1} 章"
+                    hasRead -> "已读 ${read + 1}/$total 页 · $pct%"
+                    else -> "未读"
+                },
                 fontSize = MiuixTheme.textStyles.footnote2.fontSize,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,

@@ -95,6 +95,13 @@ fn set_headers(mut req: ureq::Request, header_json: &str) -> ureq::Request {
     if !header_json.trim().is_empty() {
         if let Ok(serde_json::Value::Object(m)) = serde_json::from_str(header_json) {
             for (k, v) in m {
+                // 书源里手写 `Connection: Close` 的不少（酷我就写了）。ureq 复用连接池时
+                // 带着 Close 去读大响应，服务端会提前断开，报 "response body closed before all
+                // bytes were read"（1575 章的目录 JSON 直接读半截）。这类连接级头一律用库的默认策略。
+                let key = k.to_ascii_lowercase();
+                if key == "connection" || key == "accept-encoding" || key == "content-length" {
+                    continue;
+                }
                 if let Some(s) = v.as_str() {
                     req = req.set(&k, s);
                 }
@@ -133,14 +140,29 @@ impl Fetcher for UreqFetcher {
     }
 
     fn get_with_base(&self, url: &str, header_json: &str, charset: &str) -> Result<(String, String), String> {
-        let agent = self.agent();
-        let req = set_headers(agent.get(url), header_json);
-        let resp = req.call().map_err(|e| format!("http error: {e}"))?;
-        let final_url = resp.get_url().to_string();
-        let buf = read_limited(resp.into_reader())
-            .map_err(|e| format!("read error: {e}"))?
-            .ok_or_else(|| format!("response too large (>{} bytes)", MAX_RESPONSE_BYTES))?;
-        Ok((decode_bytes(&buf, charset), final_url))
+        let mut last = String::new();
+        for attempt in 0..2 {
+            let agent = self.agent();
+            let req = set_headers(agent.get(url), header_json);
+            match req.call() {
+                Ok(resp) => {
+                    let final_url = resp.get_url().to_string();
+                    match read_limited(resp.into_reader()) {
+                        Ok(Some(buf)) => return Ok((decode_bytes(&buf, charset), final_url)),
+                        Ok(None) => {
+                            return Err(format!("response too large (>{} bytes)", MAX_RESPONSE_BYTES))
+                        }
+                        Err(e) => last = format!("read error: {e}"),
+                    }
+                }
+                Err(e) => return Err(format!("http error: {e}")),
+            }
+            // 大响应读到一半被服务端掐断（酷我目录就是），换条新连接再读一次
+            if attempt == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+        }
+        Err(last)
     }
 
     fn request(
@@ -197,10 +219,22 @@ pub fn abs_url(base: &str, href: &str) -> String {
 /// legado 书源里单引号/双引号 JSON 都出现过，这里统一把单引号转双引号再解析。
 /// body 里的 {{key}} 用 urlencode、{{page}} 用页码替换（URL 部分仍交给 build_url 处理）。
 pub fn split_request_options(template: &str, key: &str, page: i64) -> (String, String, String, String) {
+    let (url, method, body, charset, _headers) = split_request_full(template, key, page);
+    (url, method, body, charset)
+}
+
+/// 完整版请求选项拆分：额外带出 `headers`（书源自带的外部头，如企鹅的 Q-GUID）。
+/// 返回 (URL, method, body, charset, headers_json)。
+pub fn split_request_full(
+    template: &str,
+    key: &str,
+    page: i64,
+) -> (String, String, String, String, String) {
     let mut url_part = template.to_string();
     let mut method = String::new();
     let mut body = String::new();
     let mut charset = String::new();
+    let mut headers = String::new();
     if let Some(idx) = template.find(",{") {
         url_part = template[..idx].to_string();
         let opt_src = template[idx + 1..].replace('\'', "\"");
@@ -211,15 +245,40 @@ pub fn split_request_options(template: &str, key: &str, page: i64) -> (String, S
             if let Some(s) = m.get("charset").and_then(|v| v.as_str()) {
                 charset = s.to_string();
             }
-            if let Some(s) = m.get("body").and_then(|v| v.as_str()) {
+            if let Some(v) = m.get("body") {
+                let raw_body = match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
                 // body 里的 {{key}} 必须按源 charset 编码：GBK 站用 GBK 字节 percent-encode
-                body = s
+                body = raw_body
                     .replace("{{key}}", &urlencode_for_charset(key, &charset))
                     .replace("{{page}}", &page.to_string());
             }
+            if let Some(serde_json::Value::Object(h)) = m.get("headers") {
+                headers = serde_json::Value::Object(h.clone()).to_string();
+            }
         }
     }
-    (url_part, method, body, charset)
+    (url_part, method, body, charset, headers)
+}
+
+/// 合并两份 header JSON（书源 header + 请求串里的 headers），后者覆盖前者。
+/// 书源里单引号写法的 JSON 也认（先转双引号再解析）。
+pub fn merge_headers(base: &str, extra: &str) -> String {
+    let mut out = serde_json::Map::new();
+    for src in [base, extra] {
+        if src.trim().is_empty() {
+            continue;
+        }
+        let normalized = src.replace('\'', "\"");
+        if let Ok(serde_json::Value::Object(m)) = serde_json::from_str::<serde_json::Value>(&normalized) {
+            for (k, v) in m {
+                out.insert(k, v);
+            }
+        }
+    }
+    serde_json::Value::Object(out).to_string()
 }
 
 /// 拼接含分页模板的 URL：把 {{page}} / {{key}} 之类替换。

@@ -20,10 +20,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.yg.comic.data.BookRepository
+import com.yg.comic.data.LegadoBackupImporter
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.model.*
 import com.yg.comic.sr.SRModel
 import com.yg.comic.sr.SuperResolutionManager
+import com.yg.comic.ui.components.ActionProgressRow
 import com.yg.comic.ui.components.DialogActions
 import com.yg.comic.ui.components.LargeTitle
 import kotlinx.coroutines.launch
@@ -68,6 +70,43 @@ fun SettingsScreen(
     var srDownloadMsg by remember { mutableStateOf("") }
 
     var showClearConfirm by remember { mutableStateOf(false) }
+    var importResult by remember { mutableStateOf<LegadoBackupImporter.Result?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var importProgress by remember { mutableStateOf("") }
+    // 进度条用的两个量：定长阶段（读书源/导规则）的比例 + 逐本对齐的比例
+    var importPhase by remember { mutableStateOf(0f) }
+    var importRatio by remember { mutableStateOf<Float?>(null) }
+    // 定长阶段只占前面一小段，剩下 85% 留给逐本对齐，进度条才不会一上来就顶到头
+    val importFraction: Float? = when {
+        !importing -> null
+        importRatio != null -> 0.15f + 0.85f * importRatio!!
+        importPhase > 0f -> importPhase
+        else -> null
+    }
+
+    val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            importing = true
+            importProgress = "正在读取备份…"
+            importPhase = 0f
+            importRatio = null
+            importResult = LegadoBackupImporter.import(
+                context = context,
+                repo = repo,
+                uri = uri,
+                onProgress = { msg -> if (msg.isNotBlank()) importProgress = msg },
+                onCount = { done, total ->
+                    if (total > 0) importRatio = done.toFloat() / total
+                },
+                onPhase = { p -> if (p > importPhase) importPhase = p },
+            )
+            importing = false
+            importProgress = ""
+            importPhase = 0f
+            importRatio = null
+        }
+    }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
@@ -124,6 +163,32 @@ fun SettingsScreen(
                         startAction = { PrefIcon(Icons.Filled.FilterAlt) },
                         onClick = { nav.navigate("replace_rules") },
                     )
+                }
+            }
+
+            item { SectionTitle("备份与迁移") }
+            item {
+                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    // 导入进行中：这一行本身变成进度条（从左往右变蓝），不再是"点一下没反应、只有一行小字"
+                    if (importing) {
+                        ActionProgressRow(
+                            title = "导入「阅读」备份",
+                            label = importProgress.ifBlank { "正在导入书源与书…" },
+                            progress = importFraction,
+                            modifier = Modifier.padding(6.dp),
+                        )
+                    } else {
+                        ArrowPreference(
+                            title = "导入「阅读」备份",
+                            summary = "选阅读(Legado)的 backup.zip：先导入全部书源，再按书名/章节对齐导入书籍与进度",
+                            startAction = { PrefIcon(Icons.Filled.Restore) },
+                            onClick = {
+                                pickBackup.launch(
+                                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+                                )
+                            },
+                        )
+                    }
                 }
             }
 
@@ -340,12 +405,27 @@ fun SettingsScreen(
             }
             item {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    ArrowPreference(
-                        title = "检查更新",
-                        summary = "当前 v${vm.versionName} (${vm.versionCode}) · 检测${if (betaChannel) "测试版" else "正式版"} · 点击检测",
-                        startAction = { PrefIcon(Icons.Filled.SystemUpdate) },
-                        onClick = { vm.checkUpdate() },
-                    )
+                    // 检测/下载进行中：同一行变成进度条（下载有百分比，检测用扫动）
+                    when (val st = updateState) {
+                        is SettingsViewModel.UpdateState.Checking -> ActionProgressRow(
+                            title = "检查更新",
+                            label = "正在检测最新版本…",
+                            progress = null,
+                            modifier = Modifier.padding(6.dp),
+                        )
+                        is SettingsViewModel.UpdateState.Downloading -> ActionProgressRow(
+                            title = "下载更新",
+                            label = "已下载 ${st.progress}%…",
+                            progress = st.progress / 100f,
+                            modifier = Modifier.padding(6.dp),
+                        )
+                        else -> ArrowPreference(
+                            title = "检查更新",
+                            summary = "当前 v${vm.versionName} (${vm.versionCode}) · 检测${if (betaChannel) "测试版" else "正式版"} · 点击检测",
+                            startAction = { PrefIcon(Icons.Filled.SystemUpdate) },
+                            onClick = { vm.checkUpdate() },
+                        )
+                    }
                 }
             }
             item {
@@ -371,12 +451,9 @@ fun SettingsScreen(
         }
     }
 
-    // 更新流程：检测中/已是最新/发现新版本/下载中/失败
+    // 更新流程：检测中/下载中改由上面那行自身画进度条，这里只处理"有结果"的弹窗
     when (val st = updateState) {
-        is SettingsViewModel.UpdateState.Checking -> OverlayDialog(
-            show = true, title = "检查更新", summary = "正在检测最新版本…",
-            onDismissRequest = { vm.resetUpdate() },
-        ) {}
+        is SettingsViewModel.UpdateState.Checking -> {}
         is SettingsViewModel.UpdateState.UpToDate -> OverlayDialog(
             show = true, title = "已是最新版本", summary = "当前 v${vm.versionName} 已是最新。",
             onDismissRequest = { vm.resetUpdate() },
@@ -399,10 +476,7 @@ fun SettingsScreen(
                 onConfirm = { vm.downloadUpdate(st.release, context) },
             )
         }
-        is SettingsViewModel.UpdateState.Downloading -> OverlayDialog(
-            show = true, title = "正在下载", summary = "已下载 ${st.progress}%",
-            onDismissRequest = {},
-        ) {}
+        is SettingsViewModel.UpdateState.Downloading -> {}
         is SettingsViewModel.UpdateState.NoneAvailable -> OverlayDialog(
             show = true,
             title = if (st.beta) "暂无可用测试版" else "暂无正式版",
@@ -412,6 +486,44 @@ fun SettingsScreen(
         ) {}
         is SettingsViewModel.UpdateState.ReadyToInstall,
         is SettingsViewModel.UpdateState.Idle -> {}
+    }
+
+    importResult?.let { r ->
+        val summaryText = if (r.error != null) r.error else buildString {
+            append("备份 ${r.total} 本：已有 ${r.matched.size} 本更新了进度，新加 ${r.added.size} 本，失败 ${r.failed.size} 本")
+            if (r.added.any { it.noToc }) append("\n其中 ${r.added.count { it.noToc }} 本源站没目录，可进书自己换源")
+            if (r.sourcesAdded > 0) append("\n导入书源 ${r.sourcesAdded} 个")
+            if (r.rulesAdded > 0) append("；导入净化规则 ${r.rulesAdded} 条")
+            if (r.matched.isNotEmpty()) {
+                append("\n\n进度已更新：")
+                r.matched.take(8).forEach {
+                    val flag = if (it.byTitle) "" else "（按章号，可能有偏差）"
+                    append("\n· ${it.name} 第 ${it.chapter + 1} 章$flag${if (it.viaSearch) "（用搜索找到的源）" else ""}")
+                }
+                if (r.matched.size > 8) append("\n…等 ${r.matched.size} 本")
+            }
+            if (r.added.isNotEmpty()) {
+                append("\n\n已加入书架：")
+                r.added.take(8).forEach {
+                    val warn = if (it.noToc) "（源站没目录，需手动换源）" else ""
+                    append("\n· ${it.name} 第 ${it.chapter + 1} 章${if (it.viaSearch) "（搜索换源）" else ""}$warn")
+                }
+                if (r.added.size > 8) append("\n…等 ${r.added.size} 本")
+            }
+            if (r.failed.isNotEmpty()) {
+                append("\n\n没成功的：")
+                r.failed.take(8).forEach { append("\n· $it") }
+                if (r.failed.size > 8) append("\n…等 ${r.failed.size} 本")
+            }
+        }
+        OverlayDialog(
+            show = true,
+            title = if (r.ok) "导入完成" else "导入失败",
+            summary = summaryText,
+            onDismissRequest = { importResult = null },
+        ) {
+            DialogActions(cancelText = "关闭", onCancel = { importResult = null }, onConfirm = { importResult = null }, confirmText = "知道了")
+        }
     }
 
     OverlayDialog(

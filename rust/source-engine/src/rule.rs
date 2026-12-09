@@ -122,11 +122,18 @@ fn interpolate_fields(rule: &str, raw: &str, ctx: &RuleCtx) -> (String, bool) {
         let after = &rest[start + 2..];
         if let Some(end) = after.find("}}") {
             let expr = &after[..end];
+            // {{...}} 里两种东西：`$.a.b` 是 JSONPath，其余按 legado 语义当 JS 表达式求值
+            // （企鹅章节地址 `{{baseUrl.match(/bookId=(\d+)/)[1]}}` 就是靠这条拼出来的）。
+            // 旧实现只走规则解析，JS 表达式被当 CSS 选择器，结果恒空 → 章节地址全空。
+            let trimmed = expr.trim();
             let val = if expr.contains("{{") {
                 let (expanded, _) = interpolate_fields(expr, raw, ctx);
                 get_string(&expanded, raw, ctx)
+            } else if trimmed.starts_with('$') || trimmed.starts_with('@') {
+                get_string(trimmed, raw, ctx)
             } else {
-                get_string(expr.trim(), raw, ctx)
+                let js = crate::js::eval(trimmed, raw, ctx);
+                if js.trim().is_empty() { get_string(trimmed, raw, ctx) } else { js }
             };
             out.push_str(&val);
             rest = &after[end + 2..];
@@ -838,6 +845,18 @@ fn to_xml_lenient(raw: &str) -> String {
 
 // ---------- JSONPath（简化子集：$.a.b[0].c / $..key）----------
 
+/// 取 JSON 里某个节点并序列化回 JSON 文本 —— 给 `ruleBookInfo.init`（`$.data` / `$.data.bookInfo`）用。
+/// 书源的 init 语义是「后面所有详情字段都到别的节点上取」，酷我/企鹅的 tocUrl 模板
+/// `{{$.book_id}}`、`{{$.resourceID}}` 都靠这一步才拼得出真地址。
+pub(crate) fn json_node(path: &str, raw: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let node = json_walk(&v, path)?;
+    Some(match node {
+        serde_json::Value::String(s) => s,
+        other => other.to_string(),
+    })
+}
+
 fn json_get(path: &str, raw: &str) -> String {
     json_list(path, raw).into_iter().next().unwrap_or_default()
 }
@@ -866,8 +885,11 @@ fn json_scalar(v: &serde_json::Value) -> String {
     }
 }
 
-/// 支持 `$.a.b[0].c` 与 `$..key`（取所有同名 key）
-fn json_walk<'a>(root: &'a serde_json::Value, path: &str) -> Option<serde_json::Value> {
+/// 支持 `$.a.b[0].c`、`$..key`（取所有同名 key）、`$.list[*]` / `$.obj.*`（通配展开）
+///
+/// 通配是 JSON API 型书源的命门：猫眼 `$.data.list[*]`、企鹅 `$.rows[*]` 全靠它拿列表；
+/// 旧实现把 `*` 当数字下标去 parse，直接返回 None，整本书就"抓不到目录"了。
+fn json_walk(root: &serde_json::Value, path: &str) -> Option<serde_json::Value> {
     let path = path.trim();
     if path.starts_with("$..") {
         let key = &path[3..];
@@ -875,25 +897,65 @@ fn json_walk<'a>(root: &'a serde_json::Value, path: &str) -> Option<serde_json::
         collect_key(root, key, &mut out);
         return Some(serde_json::Value::Array(out));
     }
-    let mut cur = root.clone();
     let p = path.strip_prefix('$').unwrap_or(path);
     let mut rest = p;
+    let mut cur: Vec<serde_json::Value> = vec![root.clone()];
     while !rest.is_empty() {
         if let Some(r) = rest.strip_prefix('.') {
             rest = r;
             let (key, after) = split_key(rest);
-            cur = cur.get(key)?.clone();
+            let key = key.trim();
+            let mut next: Vec<serde_json::Value> = Vec::new();
+            for v in &cur {
+                if key == "*" {
+                    match v {
+                        serde_json::Value::Array(a) => next.extend(a.iter().cloned()),
+                        serde_json::Value::Object(m) => next.extend(m.values().cloned()),
+                        _ => {}
+                    }
+                } else if let Some(x) = v.get(key) {
+                    next.push(x.clone());
+                }
+            }
+            if next.is_empty() { return None; }
+            cur = next;
             rest = after;
         } else if let Some(r) = rest.strip_prefix('[') {
             let end = r.find(']')?;
-            let idx: usize = r[..end].trim().parse().ok()?;
-            cur = cur.get(idx)?.clone();
+            let seg = r[..end].trim();
+            let mut next: Vec<serde_json::Value> = Vec::new();
+            if seg == "*" {
+                for v in &cur {
+                    if let serde_json::Value::Array(a) = v {
+                        next.extend(a.iter().cloned());
+                    }
+                }
+            } else if seg.len() >= 2
+                && ((seg.starts_with('\'') && seg.ends_with('\''))
+                    || (seg.starts_with('"') && seg.ends_with('"')))
+            {
+                let k = &seg[1..seg.len() - 1];
+                for v in &cur {
+                    if let Some(x) = v.get(k) { next.push(x.clone()); }
+                }
+            } else {
+                let idx: usize = seg.parse().ok()?;
+                for v in &cur {
+                    if let Some(x) = v.get(idx) { next.push(x.clone()); }
+                }
+            }
+            if next.is_empty() { return None; }
+            cur = next;
             rest = &r[end + 1..];
         } else {
             break;
         }
     }
-    Some(cur)
+    if cur.len() == 1 {
+        cur.into_iter().next()
+    } else {
+        Some(serde_json::Value::Array(cur))
+    }
 }
 
 fn split_key(s: &str) -> (&str, &str) {

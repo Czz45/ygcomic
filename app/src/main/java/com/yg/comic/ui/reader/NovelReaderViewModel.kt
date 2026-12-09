@@ -1,11 +1,12 @@
 package com.yg.comic.ui.reader
 
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import com.yg.comic.tts.NetworkTtsRegistry
+import com.yg.comic.tts.AloudAudio
+import com.yg.comic.tts.AloudVoiceSelection
+import com.yg.comic.tts.NovelNetworkAloud
+import com.yg.comic.tts.TtsProfile
 import java.util.Locale
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -34,6 +35,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
@@ -87,8 +89,10 @@ class NovelReaderViewModel(
     private val bookId: Long,
 ) : ViewModel() {
 
+    /** 生效的小说排版设置：这本书有独立配置就用它，否则跟随全局默认。 */
     val settings: StateFlow<NovelSettings> =
-        store.novelReader.stateIn(viewModelScope, SharingStarted.Eagerly, NovelSettings())
+        combine(store.novelReader, store.novelOverrides) { g, o -> o[bookId] ?: g }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, NovelSettings())
 
     /** DataStore 真值是否已读到（UI 等它为真再排版，避免用默认值排一次又重排） */
     private val _settingsLoaded = MutableStateFlow(false)
@@ -138,6 +142,9 @@ class NovelReaderViewModel(
     /** 每章是否卷标题的平行标记（供 UI 把卷当分组标题渲染、按可读章数统计） */
     private val _chapterVolumes = MutableStateFlow<List<Boolean>>(emptyList())
     val chapterVolumes: StateFlow<List<Boolean>> = _chapterVolumes.asStateFlow()
+    /** 每章所属卷名（从标题解析，空串=无卷）：目录里按它分组折叠 */
+    private val _chapterVolumeNames = MutableStateFlow<List<String>>(emptyList())
+    val chapterVolumeNames: StateFlow<List<String>> = _chapterVolumeNames.asStateFlow()
 
     /** 智能排序开关：默认关=书源原顺序；开=按章号理顺（第一章在前）。只影响目录展示/点选映射，正文与进度不动。 */
     private val _smartTocSort = MutableStateFlow(false)
@@ -191,7 +198,7 @@ class NovelReaderViewModel(
     // ===== 朗读逐字高亮 =====
     // 坐标同源：TTS 逐段朗读 block.shown 文本；onRangeStart 给的 start/end 是该段 shown 内的字符下标，
     // 与 ReaderCharBox.charIndex（measure 文本 shown 的下标）同源，直接用它匹配高亮，不做二次映射。
-    data class AloudSegment(val blockStart: Int, val shown: String)
+    data class AloudSegment(val blockStart: Int, val shown: String, val charStart: Int = 0)
     data class AloudPos(val blockStart: Int, val charStart: Int, val charEnd: Int)
     private val _aloudPos = MutableStateFlow<AloudPos?>(null)
     val aloudPos: StateFlow<AloudPos?> = _aloudPos.asStateFlow()
@@ -204,89 +211,145 @@ class NovelReaderViewModel(
     private val _aloudError = MutableStateFlow<String?>(null)
     val aloudError: StateFlow<String?> = _aloudError.asStateFlow()
     private var aloudRate: Float = 1.0f
+    /** 段间停顿（毫秒）：段落之间留一口气，别把整章念成一串连读 */
+    private val aloudParagraphGapMs = 320L
+    private var aloudChapter: Int? = null
+    private val media by lazy(LazyThreadSafetyMode.NONE) {
+        AloudPlaybackService.Client(
+            repo.appContext,
+            onPlay = ::resumeAloud,
+            onPause = ::pauseAloud,
+            onStop = ::stopAloud,
+            onUnavailable = { if (_aloudPlaying.value) _aloudError.value = it },
+        )
+    }
+    private val _aloudPaused = MutableStateFlow(false)
+    val aloudPaused: StateFlow<Boolean> = _aloudPaused.asStateFlow()
+    private val _aloudVoice = MutableStateFlow(AloudVoiceSelection())
+    internal val aloudVoice = _aloudVoice.asStateFlow()
     private var tts: TextToSpeech? = null
+    private var ttsReady = false
     private var aloudSegments: List<AloudSegment> = emptyList()
     private var aloudIndex = 0
+    /** 段间停顿的延时任务：暂停/停止要能掐掉它，否则停了半拍又会自己念起来 */
+    private var aloudGapJob: Job? = null
 
-    // ===== 朗读引擎：system / network / local(预留) =====
-    // 设置值走 DataStore，这里缓存成字段供同步读取（startAloud 是同步入口，不能挂起读 flow）
-    private var ttsEngine = "system"
-    private var ttsProviderId = NetworkTtsRegistry.defaultId
-    private var ttsApiKey = ""
-    private var ttsVoice = "Chloe"
-    private var ttsStyle = ""
-    private var ttsFormat = "wav"
-    private var ttsVolume = 1f
-    private var ttsCacheSegments = -1
-    private var ttsUseFallback = false // 本次朗读是否已从网络回退到系统（网络失败自动回退）
-    private var networkPlayer: MediaPlayer? = null
-    private var networkSpeakJob: Job? = null
-    /** 网络 TTS 合成结果缓存，key=音色/风格/格式/语速/文本，条数受 ttsCacheSegments 限制 */
-    private val networkAudioCache = LinkedHashMap<String, ByteArray>()
+    // 生效配置由 DataStore 更新；网络会话只读取创建时的快照。
+    private var ttsProfile = TtsProfile()
+    private val useSystemThisSession get() = _aloudVoice.value.useSystemThisSession
+    private var networkAloud: NovelNetworkAloud? = null
+    private var systemUtteranceId: String? = null
+    private var utteranceSerial = 0L
+    // 只保存当前配置已播完的音频，和本次播放的短期队列分开。
+    private val networkAudioCache = LinkedHashMap<String, AloudAudio>()
 
     fun setAloudRate(rate: Float) {
-        aloudRate = rate.coerceIn(0.5f, 2.5f)
+        val next = rate.coerceIn(0.5f, 2.5f)
+        if (aloudRate == next) return
+        applyAloudRate(next)
+        if (ttsProfile.engine == "network") refreshNetworkConfig()
+    }
+
+    private fun applyAloudRate(rate: Float) {
+        aloudRate = rate
         tts?.setSpeechRate(aloudRate)
     }
 
-    /** 逐段朗读入口：按当前引擎分发，网络失败内部自动回退系统。 */
-    fun startAloud(segments: List<AloudSegment>) {
+    /** Start from the visible text or supply the next chapter to the same playback session. */
+    fun startAloud(segments: List<AloudSegment>, from: Int = 0, chapter: Int) {
         if (segments.isEmpty()) return
-        stopAloud()
-        aloudSegments = segments
-        aloudIndex = 0
-        _aloudPlaying.value = true
-        _aloudError.value = null
-        ttsUseFallback = false
-        when (ttsEngine) {
-            "network" -> startNetworkAloud(0)
-            "local" -> {
-                // 本地大模型 TTS 架构预留，尚未接入：明确提示，别静默不出声
-                _aloudPlaying.value = false
-                _aloudError.value = "本地大模型朗读尚未开放，请在朗读设置里改用系统或网络朗读"
-            }
-            else -> startSystemAloud(0)
+        if (ttsProfile.engine == "local") {
+            stopAloud()
+            _aloudError.value = "本地大模型朗读尚未开放，请在朗读设置里改用系统或网络朗读"
+            return
         }
+        closeNetworkAloud()
+        stopSystemAloudOutput()
+        if (!_aloudPlaying.value) {
+            _aloudVoice.value = AloudVoiceSelection()
+            _aloudError.value = null
+        }
+        aloudSegments = segments
+        aloudChapter = chapter
+        aloudIndex = from.coerceIn(0, segments.lastIndex)
+        _aloudPos.value = null
+        _aloudPlaying.value = true
+        media.setMetadata(_chapters.value.getOrNull(chapter)?.title.orEmpty(), _title.value)
+        if (_aloudPaused.value) return
+        playAloudAtCurrentPosition()
+    }
+
+    private fun playAloudAtCurrentPosition() {
+        media.setPlaying()
+        if (aloudIndex !in aloudSegments.indices) return
+        if (ttsProfile.engine == "network" && !useSystemThisSession) {
+            if (networkAloud == null) startNetworkAloud(aloudIndex) else playNetworkAloud()
+        } else startSystemAloud(aloudIndex)
     }
 
     // ---------- 系统 TTS ----------
     private fun startSystemAloud(fromIndex: Int) {
+        aloudIndex = fromIndex
         val engine = tts
         if (engine != null) {
-            speakAloudAt(fromIndex, engine)
+            if (ttsReady) speakAloudAt(fromIndex, engine)
             return
         }
-        var created: TextToSpeech? = null
-        created = TextToSpeech(repo.appContext) { status ->
-            // 注意：某些引擎会在构造返回前就回调，这里 created 可能还是 null，必须用 tts 兜底
-            val engine2 = tts ?: created
-            if (status == TextToSpeech.SUCCESS && engine2 != null) {
+        tts = TextToSpeech(repo.appContext) { status ->
+            // 初始化可能在构造时就回调，先切到主线程下一拍，再检查当前会话是否还需要系统朗读。
+            viewModelScope.launch(Dispatchers.Main) {
+                val engine2 = tts ?: return@launch
+                if (status != TextToSpeech.SUCCESS) {
+                    tts = null
+                    engine2.shutdown()
+                    if (wantsSystemAloud()) {
+                        stopAloud()
+                        _aloudError.value = "系统文字转语音不可用，请在系统设置里检查 TTS 引擎和中文语音包"
+                    }
+                    return@launch
+                }
                 val lang = runCatching { engine2.setLanguage(Locale.CHINESE) }
                     .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                 if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    // 没中文语音包：退回系统默认语言，至少能出声，并提示用户去装语音数据
                     runCatching { engine2.language = Locale.getDefault() }
-                    _aloudError.value = "系统 TTS 缺少中文语音包，已用默认语音朗读（可在系统设置→无障碍→文字转语音里下载）"
+                    if (wantsSystemAloud()) {
+                        _aloudError.value = "系统 TTS 缺少中文语音包，已用默认语音朗读（可在系统设置→无障碍→文字转语音里下载）"
+                    }
                 }
                 runCatching { engine2.setSpeechRate(aloudRate) }
                 engine2.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
-                    override fun onDone(utteranceId: String?) { nextAloudSegment() }
-                    override fun onError(utteranceId: String?) { stopAloud() }
+                    override fun onDone(utteranceId: String?) {
+                        viewModelScope.launch {
+                            if (utteranceId != null && utteranceId == systemUtteranceId) {
+                                systemUtteranceId = null
+                                nextAloudSegment()
+                            }
+                        }
+                    }
+                    @Suppress("OVERRIDE_DEPRECATION")
+                    override fun onError(utteranceId: String?) {
+                        viewModelScope.launch {
+                            if (utteranceId != null && utteranceId == systemUtteranceId) stopAloud()
+                        }
+                    }
                     override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                        val seg = aloudSegments.getOrNull(aloudIndex) ?: return
-                        _aloudPos.value = AloudPos(seg.blockStart, start, end)
+                        viewModelScope.launch {
+                            if (utteranceId == null || utteranceId != systemUtteranceId) return@launch
+                            val seg = aloudSegments.getOrNull(aloudIndex) ?: return@launch
+                            _aloudPos.value = AloudPos(seg.blockStart, seg.charStart + start, seg.charStart + end)
+                        }
                     }
                 })
-                tts = engine2
-                speakAloudAt(fromIndex, engine2)
-            } else {
-                _aloudPlaying.value = false
-                _aloudError.value = "系统文字转语音不可用，请在系统设置里检查 TTS 引擎和中文语音包"
+                ttsReady = true
+                if (wantsSystemAloud()) speakAloudAt(aloudIndex, engine2)
             }
         }
-        tts = created
     }
+
+    private fun wantsSystemAloud(): Boolean = _aloudPlaying.value && !_aloudPaused.value &&
+        aloudIndex in aloudSegments.indices &&
+        (ttsProfile.engine == "system" || ttsProfile.engine == "network" && useSystemThisSession)
 
     private fun speakAloudAt(index: Int, engine: TextToSpeech) {
         val seg = aloudSegments.getOrNull(index)
@@ -298,130 +361,154 @@ class NovelReaderViewModel(
         }
         aloudIndex = index
         val bundle = Bundle()
-        engine.speak(seg.shown, TextToSpeech.QUEUE_FLUSH, bundle, "yg_aloud_$index")
+        val utterance = "yg_aloud_${++utteranceSerial}_$index"
+        systemUtteranceId = utterance
+        engine.speak(seg.shown, TextToSpeech.QUEUE_FLUSH, bundle, utterance)
     }
 
-    // ---------- 网络 TTS（通用接口）----------
+    // ---------- 网络 TTS ----------
     private fun startNetworkAloud(index: Int) {
-        val seg = aloudSegments.getOrNull(index)
-        if (seg == null) {
-            _aloudPos.value = null
-            _aloudChapterDone.value += 1
-            return
-        }
-        aloudIndex = index
-        val provider = NetworkTtsRegistry.get(ttsProviderId)
-        if (provider == null) {
-            networkSpeakJob?.cancel()
-            fallbackToSystemAloud(index, "网络朗读引擎未找到，已自动切回系统朗读")
-            return
-        }
-        if (provider.capabilities.requiresApiKey && ttsApiKey.isBlank()) {
-            networkSpeakJob?.cancel()
-            fallbackToSystemAloud(index, "未填写网络朗读 API Key，已自动切回系统朗读")
-            return
-        }
-        // 网络 TTS 拿不到逐字时间戳：退化成整段高亮，播放期间整段保持高亮
-        _aloudPos.value = AloudPos(seg.blockStart, 0, seg.shown.length)
-        networkSpeakJob?.cancel()
-        networkSpeakJob = viewModelScope.launch {
-            val voice = ttsVoice.ifBlank { provider.capabilities.defaultVoiceId }
-            val format = if (ttsFormat in provider.capabilities.formats) ttsFormat else provider.capabilities.defaultFormat
-            val cacheKey = listOf(provider.id, voice, ttsStyle, format, "%.2f".format(aloudRate), seg.shown).joinToString("|")
-            val audioBytes = try {
-                // -1 时缓存恒为空，读不到自然重新合成；0/正数都正常命中缓存
-                networkAudioCache[cacheKey] ?: provider.synthesize(seg.shown, ttsApiKey, voice, aloudRate, ttsStyle, format).bytes.also { bytes ->
-                    storeCacheIfAllowed(cacheKey, bytes)
+        closeNetworkAloud()
+        if (index !in aloudSegments.indices) return
+        networkAloud = NovelNetworkAloud(
+            parent = viewModelScope,
+            profile = ttsProfile,
+            rate = aloudRate,
+            segments = aloudSegments.map { it.shown },
+            startIndex = index,
+            replay = networkAudioCache,
+        )
+        playNetworkAloud()
+    }
+
+    private fun playNetworkAloud() {
+        val session = networkAloud ?: return
+        session.play(
+            onSegment = { index ->
+                val seg = aloudSegments.getOrNull(index)
+                if (networkAloud === session && seg != null) {
+                    aloudIndex = index
+                    // 网络 TTS 无逐字时间戳，保持原来的整段高亮和翻页坐标。
+                    _aloudPos.value = AloudPos(seg.blockStart, seg.charStart, seg.charStart + seg.shown.length)
                 }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    fallbackToSystemAloud(index, "网络朗读失败（${e.message ?: "请检查网络或 API Key"}），已自动切回系统朗读")
+            },
+            onChapterDone = {
+                if (networkAloud === session) {
+                    networkAloud = null
+                    aloudIndex = aloudSegments.size
+                    _aloudPos.value = null
+                    _aloudChapterDone.value += 1
                 }
-                return@launch
-            }
-            withContext(Dispatchers.Main) { playNetworkBytes(audioBytes, index, format) }
+            },
+            onFailure = { index, message ->
+                if (networkAloud === session) {
+                    networkAloud = null
+                    aloudIndex = index
+                    _aloudVoice.value = _aloudVoice.value.failed(message)
+                    _aloudPaused.value = true
+                    media.setPaused(message)
+                }
+            },
+        )
+    }
+
+    private fun closeNetworkAloud() {
+        val old = networkAloud
+        networkAloud = null
+        old?.close()
+    }
+
+    /** 翻到还没排好版的新章时，停止旧章，等新章就绪后仍走原续播入口。 */
+    internal fun onAloudChapterChanged(chapter: Int) {
+        val previous = aloudChapter ?: return
+        if (previous == chapter) return
+        closeNetworkAloud()
+        stopSystemAloudOutput()
+        aloudChapter = chapter
+        aloudSegments = emptyList()
+        aloudIndex = 0
+        _aloudPos.value = null
+        if (_aloudVoice.value.problem != null) {
+            _aloudVoice.value = _aloudVoice.value.retry()
+            media.setPaused()
         }
     }
 
-    private fun storeCacheIfAllowed(key: String, bytes: ByteArray) {
-        // -1=不缓存；0=全缓存（不淘汰）；>0=只留前 N 条，超出淘汰最旧
-        if (ttsCacheSegments == -1) return
-        networkAudioCache[key] = bytes
-        if (ttsCacheSegments > 0) {
-            while (networkAudioCache.size > ttsCacheSegments) {
-                val oldest = networkAudioCache.keys.firstOrNull() ?: break
-                networkAudioCache.remove(oldest)
-            }
+    private fun stopSystemAloudOutput() {
+        systemUtteranceId = null
+        aloudGapJob?.cancel()
+        aloudGapJob = null
+        tts?.stop()
+    }
+
+    private fun refreshNetworkConfig() {
+        closeNetworkAloud()
+        networkAudioCache.clear()
+        if (!_aloudPlaying.value) return
+        if (ttsProfile.engine == "local") {
+            stopAloud()
+            _aloudError.value = "本地大模型朗读尚未开放，请在朗读设置里改用系统或网络朗读"
+        } else if (!_aloudPaused.value && aloudIndex in aloudSegments.indices) {
+            stopSystemAloudOutput()
+            playAloudAtCurrentPosition()
         }
-    }
-
-    private fun playNetworkBytes(bytes: ByteArray, index: Int, format: String) {
-        if (!_aloudPlaying.value || ttsEngine != "network" || ttsUseFallback) return
-        try {
-            val file = java.io.File(repo.appContext.cacheDir, "tts_aloud_${index}.${format}")
-            file.writeBytes(bytes)
-            val mp = MediaPlayer()
-            networkPlayer = mp
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            mp.setVolume(ttsVolume, ttsVolume)
-            mp.setDataSource(file.absolutePath)
-            mp.prepare()
-            mp.setOnCompletionListener {
-                releaseNetworkPlayer()
-                nextAloudSegment()
-            }
-            mp.setOnErrorListener { _, _, _ ->
-                releaseNetworkPlayer()
-                fallbackToSystemAloud(index, "网络音频播放失败，已自动切回系统朗读")
-                true
-            }
-            mp.start()
-        } catch (e: Exception) {
-            releaseNetworkPlayer()
-            fallbackToSystemAloud(index, "网络音频播放失败（${e.message ?: "格式不支持"}），已自动切回系统朗读")
-        }
-    }
-
-    /** 网络失败 → 本次朗读剩余段落改用系统 TTS 接着念（不改用户的持久设置）。 */
-    private fun fallbackToSystemAloud(fromIndex: Int, message: String) {
-        // 不在这里 cancel networkSpeakJob：回退可能是从该协程内部(catch/onError)触发的，
-        // 取消自己会连带中断回退后的系统朗读。旧 job 由 startNetworkAloud 入口 / 同步失败分支负责取消。
-        releaseNetworkPlayer()
-        ttsUseFallback = true
-        _aloudError.value = message
-        startSystemAloud(fromIndex)
-    }
-
-    private fun releaseNetworkPlayer() {
-        runCatching { networkPlayer?.stop() }
-        runCatching { networkPlayer?.release() }
-        networkPlayer = null
     }
 
     private fun nextAloudSegment() {
         val next = aloudIndex + 1
-        if (ttsEngine == "network" && !ttsUseFallback) {
-            startNetworkAloud(next)
-            return
+        // 只保留系统朗读原有的段间停顿，网络队列按实际音频结束衔接。
+        aloudGapJob?.cancel()
+        aloudGapJob = viewModelScope.launch {
+            delay(aloudParagraphGapMs)
+            if (!_aloudPlaying.value || _aloudPaused.value ||
+                (ttsProfile.engine == "network" && !useSystemThisSession)
+            ) return@launch
+            val engine = tts ?: run { stopAloud(); return@launch }
+            speakAloudAt(next, engine)
         }
-        val engine = tts ?: run { stopAloud(); return }
-        speakAloudAt(next, engine)
     }
 
     fun stopAloud() {
+        val wasPlaying = _aloudPlaying.value
         _aloudPlaying.value = false
+        _aloudPaused.value = false
+        _aloudVoice.value = AloudVoiceSelection()
         _aloudPos.value = null
         aloudSegments = emptyList()
         aloudIndex = 0
-        networkSpeakJob?.cancel()
-        networkSpeakJob = null
-        releaseNetworkPlayer()
-        tts?.stop()
+        aloudChapter = null
+        closeNetworkAloud()
+        stopSystemAloudOutput()
+        if (wasPlaying) media.setStopped()
+    }
+
+    /**
+     * 暂停：停掉当前音频但保留朗读队列与下标，之后能原地接着念。
+     * 注意不能把 aloudPlaying 置 false——界面那边把它当"朗读中"，置 false 会重新从当前页起念。
+     */
+    fun pauseAloud() {
+        if (!_aloudPlaying.value || _aloudPaused.value) return
+        _aloudPaused.value = true
+        networkAloud?.pause()
+        stopSystemAloudOutput()
+        media.setPaused()
+    }
+
+    /** Continue from the paused segment; the notification's play action only retries the same voice. */
+    fun resumeAloud() {
+        if (!_aloudPlaying.value || !_aloudPaused.value) return
+        _aloudVoice.value = _aloudVoice.value.retry()
+        _aloudPaused.value = false
+        playAloudAtCurrentPosition()
+    }
+
+    fun useSystemAloudForThisSession() {
+        val voice = _aloudVoice.value
+        if (!_aloudPlaying.value || !_aloudPaused.value || voice.problem == null ||
+            ttsProfile.engine != "network" || aloudIndex !in aloudSegments.indices
+        ) return
+        _aloudVoice.value = voice.chooseSystem()
+        resumeAloud()
     }
 
     fun clearAloudError() {
@@ -439,104 +526,6 @@ class NovelReaderViewModel(
         }
     }
 
-    init {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(30_000L)
-                flushReadTime()
-            }
-        }
-        viewModelScope.launch { store.novelReader.collect { _settingsLoaded.value = true } }
-        // 智能排序开关：持久化恢复，目录重建时 rebuildTocDisplay 读到最新值
-        viewModelScope.launch {
-            store.smartTocSort.collect { enabled ->
-                if (_smartTocSort.value != enabled) {
-                    _smartTocSort.value = enabled
-                    rebuildTocDisplay()
-                }
-            }
-        }
-        // 朗读设置缓存到字段：startAloud 是同步入口，不能在这里挂起读 flow。
-        // 多配置改造：只读「当前生效配置」一条 flow，派生到全部字段；用户切配置后这里自动跟进。
-        viewModelScope.launch {
-            store.activeTtsProfile.collect { p ->
-                ttsEngine = p.engine
-                ttsProviderId = p.providerId
-                ttsApiKey = p.apiKey
-                ttsVoice = p.voice
-                ttsStyle = p.style
-                ttsFormat = p.format
-                ttsVolume = p.volume
-                ttsCacheSegments = p.cacheSegments
-                setAloudRate(p.rate)
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            // 临时阅读（bookId=-1L）：从 SharedTempRead 拿来源数据，构造临时网络书，
-            // 只读、不查 books/network_books、不落进度、不加书架。
-            if (bookId < 0L) {
-                val t = com.yg.comic.ui.detail.SharedTempRead.current
-                if (t != null) {
-                    _title.value = t.title
-                    val tempNet = com.yg.comic.data.NetworkBookEntity(
-                        bookId = -1L,
-                        sourceId = t.sourceId,
-                        sourceJson = t.sourceJson,
-                        bookUrl = t.bookUrl,
-                        tocUrl = t.tocUrl,
-                        sourceName = t.sourceName,
-                        originsJson = t.originsJson,
-                        categoryIndex = t.categoryIndex,
-                    )
-                    // 从详情页点的那一章开始读（originalChapterIndex 已换回原始目录下标）。
-                    // netToc 此时为空，coerce 上界用 Int.MAX，loadFromSource 内会按真实目录再夹一次。
-                    loadNetworkBook(tempNet, t.initialChapterIndex.coerceAtLeast(0), t.initialChapterUrl, t.initialChapterTitle)
-                }
-                _loaded.value = true
-                return@launch
-            }
-            val allBooks = repo.books.firstOrNull().orEmpty()
-            _title.value = allBooks.firstOrNull { it.id == bookId }?.title ?: ""
-
-            // 先读进度，网络书要用它决定窗口从哪一章开始（否则永远从第 0 章预加载）
-            var saved = runCatching { repo.progress(bookId).firstOrNull() }.getOrNull()
-            // 进度字段串味防护：pageIndex 在小说里是章节号、在漫画/PDF 里是图片页号(可达几千)，
-            // 共用同一张 progress 表。若这本书最后一次是漫画模式读的(带 comic 标记)，pageIndex
-            // 是图片页号，绝不能当章号——否则 clamp 到目录末章，表现为「点开跳到一千多章」。
-            // 只有在确认是漫画进度时才丢弃；小说进度(novel 标记或老数据空 extra)一律照常采信，
-            // 不误伤正常小说续读。
-            val savedIndex: Int
-            if (saved?.extra == ReadProgress.KIND_COMIC) {
-                // 漫画进度：页号当章号会跳到末章，丢弃并把章内偏移也清掉，整条进度作废。
-                savedIndex = 0
-                saved = saved.copy(pageIndex = 0, chapterOffset = 0)
-            } else {
-                savedIndex = (saved?.pageIndex ?: 0).coerceAtLeast(0)
-            }
-            _savedProgress.value = saved
-            android.util.Log.i("YGProgress", "read book=$bookId saved=$saved netBook=${repo.networkBook(bookId) != null}")
-
-            val netBook = runCatching { repo.networkBook(bookId) }.getOrNull()
-            if (netBook != null) {
-                loadNetworkBook(netBook, savedIndex)
-            } else {
-                val frags = repo.fragments(bookId)
-                val txtFrag = frags.firstOrNull { it.kind == com.yg.comic.model.FragmentKind.TXT }
-                if (txtFrag != null && txtFrag.sourcePath.isNotBlank()) {
-                    val text = com.yg.comic.engine.TxtLive.readAll(repo.appContext, txtFrag.sourcePath).orEmpty()
-                    _rawText.value = text
-                    _chapters.value = com.yg.comic.engine.TxtLive.splitChapters(text)
-                    rebuildTocDisplay()
-                }
-            }
-            _loaded.value = true
-        }
-        // 替换/净化规则变化（设置页开关/编辑/导入）时，从原文重新净化已加载章节，
-        // 让设置页的改动即时反映到正在读的正文；首次发射时 netToc 为空会安全跳过。
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.replaceRules.collect { repurifyLoadedChapters() }
-        }
-    }
 
     /** 网络书状态：加载中/失败信息（供 UI 显示） */
     private val _netStatus = MutableStateFlow("")
@@ -591,6 +580,47 @@ class NovelReaderViewModel(
      */
     private val _sourceSwitch = MutableStateFlow(0)
     val sourceSwitch: StateFlow<Int> = _sourceSwitch.asStateFlow()
+
+    /**
+     * 换源定位结果（预定位，不落库）。
+     * toOffset 是换算到新源这一章后的章内字符偏移；uncertain=true 表示正文校验没过、
+     * 只敢把落点定在章首。onAccept 之后才恢复自动保存，避免把旧进度覆盖成错章。
+     */
+    data class SwitchRestore(
+        val fromChapter: Int,
+        val fromOffset: Int,
+        val fromTitle: String,
+        val toChapter: Int,
+        val toOffset: Int,
+        val uncertain: Boolean,
+        val token: Long,
+    )
+
+    private val _switchRestore = MutableStateFlow<SwitchRestore?>(null)
+    val switchRestore: StateFlow<SwitchRestore?> = _switchRestore.asStateFlow()
+
+    /** 换源定位没校验过时挂起自动保存，保住旧进度不被错章覆盖 */
+    private val _switchSaveHold = MutableStateFlow(false)
+    val switchSaveHold: StateFlow<Boolean> = _switchSaveHold.asStateFlow()
+
+    /** 换源前的位置快照（换源过程中临时保存，成功定位后丢弃） */
+    private class SwitchSnapshot(
+        val chapter: Int,
+        val tocSize: Int,
+        val title: String,
+        val offset: Int,
+        val prefix: String,
+    )
+    private var switchSnapshot: SwitchSnapshot? = null
+    /** 最近一次真实落点的章内偏移（翻页时更新，换源时当旧位置用） */
+    private var liveOffset: Int = 0
+
+    /** 用户确认「就按新源这个位置继续」：解除保存挂起 */
+    fun acceptSwitchPosition() {
+        _switchSaveHold.value = false
+        _switchRestore.value = _switchRestore.value?.copy(uncertain = false)
+        _netStatus.value = ""
+    }
     /** 切源/重建正文后要恢复到的章序号（=本次 loadFromSource 的 startIndex 夹取结果） */
     private val _resumeIndex = MutableStateFlow(0)
     val resumeIndex: StateFlow<Int> = _resumeIndex.asStateFlow()
@@ -778,6 +808,18 @@ class NovelReaderViewModel(
             _netStatus.value = "该来源缺少目录地址，无法切换"
             return
         }
+        // 换源前记下当前位置（章号 + 章内字符偏移 + 章标题 + 正文开头），
+        // 供新源目录对齐和正文校验用；此刻还没覆盖任何数据，快照丢了也没关系。
+        val fromCh = lastChapterIndex.coerceAtLeast(0)
+        switchSnapshot = SwitchSnapshot(
+            chapter = fromCh,
+            tocSize = netToc.size,
+            title = netToc.getOrNull(fromCh)?.title.orEmpty(),
+            offset = liveOffset,
+            prefix = chapterPrefix(netLoaded[fromCh]),
+        )
+        _switchRestore.value = null
+        _switchSaveHold.value = false
         _sourceIndex.value = index
         netLoadGen++ // 作废旧窗口的后台加载
         _sourceSwitch.value = _sourceSwitch.value + 1 // 真换源：本次不恢复旧源章内页码
@@ -866,6 +908,19 @@ class NovelReaderViewModel(
             _chapterReversed.value = ChapterOrderStore.isReversed(sourceJson, bookUrl)
             netContentKey = "$sourceJson|$tocUrl"
             netToc = tocEntries
+            // 排查目录顺序用：条数 + 头尾标题 + 几个关键标题落在第几位
+            run {
+                val probes = listOf("天水城", "离乡", "东临池", "极境临世")
+                val pos = probes.joinToString(" ") { p ->
+                    val i = tocEntries.indexOfFirst { it.title.contains(p) }
+                    "$p=${if (i < 0) "无" else i}"
+                }
+                android.util.Log.i(
+                    "YGToc",
+                    "条数=${tocEntries.size} 首=${tocEntries.take(2).map { it.title }} 尾=" +
+                        "${tocEntries.takeLast(2).map { it.title }} $pos 起始章号=$startIndex",
+                )
+            }
             netLoaded.clear()
             // 从本地缓存装载已抓过的正文（第二次进入免重新加载）
             val cached = runBlocking(Dispatchers.IO) { repo.allCachedChapterContents(netContentKey) }
@@ -885,7 +940,12 @@ class NovelReaderViewModel(
             // 落点：优先按「点的那一章的 URL」定位。详情页和阅读器的目录是两份（详情页可能来自网络、
             // 阅读器优先读缓存），条数/顺序一旦不一致，纯章号就会整体错位、甚至每次进来落点都变。
             // URL 是章的唯一标识，命中就以它为准；找不到才退回章号 + 卷标题校正。
-            val idx = resolveStartIndex(startIndex, startUrl, startTitle)
+            // 换源：新目录跟旧目录对不上是常态（条数/标题都可能变），所以换源时先用
+            // 旧章标题+章号在新目录里重新对齐（照 legado BookHelp.getDurChapter 的思路），
+            // 普通进入/重开才按章号 + URL 落点。
+            val snap = switchSnapshot
+            val idx = if (snap != null) alignChapterToToc(snap, netToc)
+            else resolveStartIndex(startIndex, startUrl, startTitle)
             // 排查用：点章进来时把「要的那一章 / 实际落到哪一章」打出来，出问题抓 logcat 就能对。
             android.util.Log.i(
                 "YGNovel",
@@ -894,6 +954,32 @@ class NovelReaderViewModel(
             )
             fetchChapterIntoCache(idx)
             rebuildNetRaw()
+
+            // 预定位：换源后先把「新源该章 + 旧章内偏移」记下来，但一个字都不写库。
+            // 正文能拿到就用开头 200 字跟旧源同章开头做相似度校验；过不了就只敢落章首，
+            // 同时挂起自动保存，用户的旧进度会原样留在 DB 里，随时能切回旧源找回。
+            if (snap != null) {
+                val newPrefix = chapterPrefix(netLoaded[idx])
+                val verified = snap.prefix.isNotBlank() && newPrefix.isNotBlank() &&
+                    prefixSimilarity(snap.prefix, newPrefix) >= 0.5
+                val toOffset = if (verified) snap.offset else 0
+                _switchRestore.value = SwitchRestore(
+                    fromChapter = snap.chapter,
+                    fromOffset = snap.offset,
+                    fromTitle = snap.title,
+                    toChapter = idx,
+                    toOffset = toOffset,
+                    uncertain = !verified,
+                    token = System.currentTimeMillis(),
+                )
+                _switchSaveHold.value = !verified
+                _netStatus.value = if (verified) "" else "换源后目录差异较大，已回到本章开头（暂未覆盖原进度）"
+                android.util.Log.i(
+                    "YGProgress",
+                    "switch from=${snap.title}@${snap.offset} -> ch=$idx/${netToc.size} title=${netToc.getOrNull(idx)?.title} verified=$verified off=$toOffset",
+                )
+                switchSnapshot = null
+            }
 
             // 通知 Screen 换源/重开：递增代数并给出恢复章。
             // 必须在 rawText/chapters 更新之后递增（上面 rebuildNetRaw 已完成），
@@ -981,7 +1067,11 @@ class NovelReaderViewModel(
         val sb = StringBuilder()
         val list = ArrayList<com.yg.comic.engine.TxtLive.Chapter>(netToc.size)
         for (i in netToc.indices) {
-            val title = netToc[i].title
+            val rawTitle = netToc[i].title
+            // 卷名从标题里剥掉（《仙逆》有 1402 条是「第三卷 扬名修魔海 第一百四十一章 斗邪派」）：
+            // 目录里卷名当分组头，章名只留「第一百四十一章 斗邪派」，免得正文标题重复一遍卷名。
+            val title = if (netToc[i].isVolume) rawTitle
+            else com.yg.comic.source.SourceRepository.stripVolume(rawTitle).ifBlank { rawTitle }
             // 卷标题不是正文：不占正文（start==end 的空章），只留下标占位让章号与详情页一致；
             // 导航层跳过卷，用户永远落不到这个空章，也不会在抽屉里被当成「一章」。
             val body = if (netToc[i].isVolume) "" else (netLoaded[i] ?: placeholder(title))
@@ -993,6 +1083,32 @@ class NovelReaderViewModel(
         _rawText.value = sb.toString()
         _chapters.value = list
         _chapterVolumes.value = netToc.map { it.isVolume }
+        // 卷名归一：源里只有每卷**头两章**带卷名前缀（仙逆「第三卷 扬名修魔海」只挂了 2 条，
+        // 后面几百章都是光秃秃的章名），所以按章号升序继承上一个卷名，卷边界才对得上；
+        // 再按「第X卷」聚合，显示用最长写法（错字卷名「名震罗云」2 条会被「名震罗天」207 条归一）。
+        var lastVol = ""
+        val rawVols = netToc.map { e ->
+            if (e.isVolume) "" else {
+                val v = com.yg.comic.source.SourceRepository.tocVolumeName(e.title)
+                if (v.isNotBlank()) lastVol = v
+                lastVol
+            }
+        }
+        val canonical = HashMap<String, String>()
+        val tally = HashMap<String, HashMap<String, Int>>()
+        for (v in rawVols) {
+            if (v.isBlank()) continue
+            val k = com.yg.comic.source.SourceRepository.volumeKey(v)
+            tally.getOrPut(k) { HashMap() }[v] = (tally[k]?.get(v) ?: 0) + 1
+        }
+        for ((k, m) in tally) {
+            // 同卷多种写法时取条数最多的那个（错字只占少数），条数一样再取更长的
+            canonical[k] = m.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length })
+                .first().key
+        }
+        _chapterVolumeNames.value = rawVols.map { v ->
+            if (v.isBlank()) "" else canonical[com.yg.comic.source.SourceRepository.volumeKey(v)] ?: v
+        }
         rebuildTocDisplay()
     }
 
@@ -1038,6 +1154,152 @@ class NovelReaderViewModel(
             if (hit != null) return hit
         }
         return snapReadable(fallback.coerceIn(0, netToc.lastIndex), 1)
+    }
+
+    // ===================== 换源定位：目录对齐 + 正文校验 =====================
+    // 思路照 legado 的 BookHelp.getDurChapter：在「不位移」和「仅尾部增删」两个假设附近开窗，
+    // 先按归一化标题的相似度找（≥0.96 才认），再按「第N章」的章号数字兜底，都不成立就不猜。
+
+    /** 正文开头 200 字（丢掉标题行与标点空白），换源前后用来验证是不是同一章内容 */
+    private fun chapterPrefix(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        val body = text.substringAfter('\n', text)
+        val sb = StringBuilder(220)
+        for (c in body) {
+            if (c.code in 0x4E00..0x9FFF || c.isLetterOrDigit()) sb.append(c)
+            if (sb.length >= 200) break
+        }
+        return sb.toString()
+    }
+
+    /** 双字组 Jaccard 相似度：0~1，用于正文比对（比单字更能抗标点/空行差异） */
+    private fun prefixSimilarity(a: String, b: String): Double {
+        if (a.length < 2 || b.length < 2) return 0.0
+        val ga = HashSet<String>(a.length)
+        val gb = HashSet<String>(b.length)
+        for (i in 0 until a.length - 1) ga.add(a.substring(i, i + 2))
+        for (i in 0 until b.length - 1) gb.add(b.substring(i, i + 2))
+        if (ga.isEmpty() || gb.isEmpty()) return 0.0
+        val inter = ga.count { it in gb }
+        return inter.toDouble() / (ga.size + gb.size - inter)
+    }
+
+    /** 目录对齐：旧章在新目录里的位置 */
+    private fun alignChapterToToc(snap: SwitchSnapshot, toc: List<TocEntry>): Int {
+        if (toc.isEmpty()) return 0
+        val oldIndex = snap.chapter.coerceAtLeast(0)
+        val oldSize = snap.tocSize
+        val newSize = toc.size
+        // 两个假设：不位移 / 只在尾部增删（新源末章数变化时整本章号会平移）
+        val shiftGuess = if (oldSize > 0) oldIndex - oldSize + newSize else oldIndex
+        val lo = (minOf(oldIndex, shiftGuess) - 10).coerceAtLeast(0)
+        val hi = (maxOf(oldIndex, shiftGuess) + 10).coerceAtMost(newSize - 1)
+        val oldName = normalizeChapterTitle(snap.title)
+        val oldNum = chapterNumber(snap.title)
+        var bestSim = 0.0
+        var bestIdx = oldIndex.coerceIn(0, newSize - 1)
+        if (oldName.isNotEmpty()) {
+            for (i in lo..hi) {
+                if (toc[i].isVolume) continue
+                val sim = charJaccard(oldName, normalizeChapterTitle(toc[i].title))
+                if (sim > bestSim) {
+                    bestSim = sim
+                    bestIdx = i
+                }
+            }
+        }
+        if (bestSim >= 0.96) return bestIdx
+        if (oldNum > 0) {
+            var bestNum = 0
+            var numIdx = bestIdx
+            for (i in lo..hi) {
+                if (toc[i].isVolume) continue
+                val n = chapterNumber(toc[i].title)
+                if (n <= 0) continue
+                if (n == oldNum) return i
+                if (bestNum == 0 || kotlin.math.abs(n - oldNum) < kotlin.math.abs(bestNum - oldNum)) {
+                    bestNum = n
+                    numIdx = i
+                }
+            }
+            if (bestNum > 0 && kotlin.math.abs(bestNum - oldNum) < 1) return numIdx
+        }
+        // 标题和章号都对不上：不猜，保持原章号（夹紧），交给正文校验兜底
+        return oldIndex.coerceIn(0, newSize - 1)
+    }
+
+    private fun charJaccard(a: String, b: String): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val sa = a.toHashSet()
+        val sb = b.toHashSet()
+        val inter = sa.count { it in sb }
+        return inter.toDouble() / (sa.size + sb.size - inter)
+    }
+
+    /** 归一化章标题：全角转半角、去“第X章”、去首尾括号附注、只留中日韩文字与字母数字 */
+    private fun normalizeChapterTitle(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val half = buildString {
+            for (c in raw) {
+                append(
+                    when (c.code) {
+                        in 0xFF10..0xFF19, in 0xFF21..0xFF3A, in 0xFF41..0xFF5A -> Char(c.code - 0xFEE0)
+                        else -> c
+                    },
+                )
+            }
+        }
+        var s = half.replace(
+            Regex("^.*?第[0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+[章节篇回集话]"),
+            "",
+        )
+        s = s.replace(Regex("^[（(〖【《〔\\[{][^）)〗】》〕\\]}]*(?:[）)〗】》〕\\]}]|$)"), "")
+        s = s.replace(Regex("[（(〖【《〔\\[{][^）)〗】》〕\\]}]*(?:[）)〗】》〕\\]}]|$)"), "")
+        val sb = StringBuilder(s.length)
+        for (c in s) {
+            if (c.code in 0x4E00..0x9FFF && c.isLetterOrDigit() || c.isLetterOrDigit()) sb.append(c)
+        }
+        return sb.toString()
+    }
+
+    /** 从章标题里取章号（支持阿拉伯数字与常见中文数字），取不到返回 -1 */
+    private fun chapterNumber(raw: String?): Int {
+        if (raw.isNullOrBlank()) return -1
+        val s = raw.replace(" ", "").replace("\u3000", "")
+        val m = Regex("第([0-9零〇一二两三四五六七八九十百千万]+)[章节篇回集话]").find(s)
+            ?: Regex("^([0-9]+)[.、,:：]?").find(s)
+        val g = m?.groupValues?.getOrNull(1) ?: return -1
+        return runCatching {
+            if (g.all { it.isDigit() }) g.toInt() else chineseNumber(g)
+        }.getOrDefault(-1)
+    }
+
+    private fun chineseNumber(s: String): Int {
+        val digits = mapOf(
+            '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4,
+            '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+        )
+        val units = mapOf('十' to 10, '百' to 100, '千' to 1000, '万' to 10000)
+        var total = 0
+        var section = 0
+        var num = 0
+        for (c in s) {
+            when {
+                digits.containsKey(c) -> num = digits[c]!!
+                units.containsKey(c) -> {
+                    val u = units[c]!!
+                    val cur = if (num == 0) 1 else num
+                    if (u == 10000) {
+                        total += (section + cur) * u
+                        section = 0
+                    } else {
+                        section += cur * u
+                    }
+                    num = 0
+                }
+            }
+        }
+        return total + section + num
     }
 
     /**
@@ -1089,8 +1351,15 @@ class NovelReaderViewModel(
     fun saveProgress(page: NovelPage) {
         val key = "${page.chapterIndex}:${page.startOffset}"
         android.util.Log.i("YGProgress", "save book=$bookId ch=${page.chapterIndex} off=${page.startOffset} key=$key")
+        liveOffset = page.startOffset
         if (key == lastSavedKey) return
         lastSavedKey = key
+        // 换源定位没通过正文校验时先不落库：错章一旦写进去，旧进度就被覆盖、再也找不回来。
+        // 用户点「继续使用新源」后才恢复自动保存。
+        if (_switchSaveHold.value) {
+            lastChapterIndex = page.chapterIndex
+            return
+        }
         lastChapterIndex = page.chapterIndex // 换源后恢复到最近阅读章
         // 临时阅读（bookId=-1L）不落库，避免脏进度写进 db；窗口滚动照常
         if (bookId >= 0L) {
@@ -1105,9 +1374,107 @@ class NovelReaderViewModel(
         }
     }
 
+    init {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(30_000L)
+                flushReadTime()
+            }
+        }
+        viewModelScope.launch { store.novelReader.collect { _settingsLoaded.value = true } }
+        // 智能排序开关：持久化恢复，目录重建时 rebuildTocDisplay 读到最新值
+        viewModelScope.launch {
+            store.smartTocSort.collect { enabled ->
+                if (_smartTocSort.value != enabled) {
+                    _smartTocSort.value = enabled
+                    rebuildTocDisplay()
+                }
+            }
+        }
+        // 朗读设置缓存到字段：startAloud 是同步入口，不能在这里挂起读 flow。
+        viewModelScope.launch {
+            store.activeTtsProfile.collect { p ->
+                val previous = ttsProfile
+                val newRate = p.rate.coerceIn(0.5f, 2.5f)
+                // 语速滑条已同步应用，等同的持久化回写不会再次重启。
+                val changed = previous.copy(name = p.name, rate = aloudRate) != p.copy(rate = newRate)
+                ttsProfile = p
+                applyAloudRate(newRate)
+                if (changed && (previous.engine == "network" || p.engine == "network")) {
+                    refreshNetworkConfig()
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            // 临时阅读（bookId=-1L）：从 SharedTempRead 拿来源数据，构造临时网络书，
+            // 只读、不查 books/network_books、不落进度、不加书架。
+            if (bookId < 0L) {
+                val t = com.yg.comic.ui.detail.SharedTempRead.current
+                if (t != null) {
+                    _title.value = t.title
+                    val tempNet = com.yg.comic.data.NetworkBookEntity(
+                        bookId = -1L,
+                        sourceId = t.sourceId,
+                        sourceJson = t.sourceJson,
+                        bookUrl = t.bookUrl,
+                        tocUrl = t.tocUrl,
+                        sourceName = t.sourceName,
+                        originsJson = t.originsJson,
+                        categoryIndex = t.categoryIndex,
+                    )
+                    // 从详情页点的那一章开始读（originalChapterIndex 已换回原始目录下标）。
+                    // netToc 此时为空，coerce 上界用 Int.MAX，loadFromSource 内会按真实目录再夹一次。
+                    loadNetworkBook(tempNet, t.initialChapterIndex.coerceAtLeast(0), t.initialChapterUrl, t.initialChapterTitle)
+                }
+                _loaded.value = true
+                return@launch
+            }
+            val allBooks = repo.books.firstOrNull().orEmpty()
+            _title.value = allBooks.firstOrNull { it.id == bookId }?.title ?: ""
+
+            // 先读进度，网络书要用它决定窗口从哪一章开始（否则永远从第 0 章预加载）
+            var saved = runCatching { repo.progress(bookId).firstOrNull() }.getOrNull()
+            // 进度字段串味防护：pageIndex 在小说里是章节号、在漫画/PDF 里是图片页号(可达几千)，
+            // 共用同一张 progress 表。若这本书最后一次是漫画模式读的(带 comic 标记)，pageIndex
+            // 是图片页号，绝不能当章号——否则 clamp 到目录末章，表现为「点开跳到一千多章」。
+            // 只有在确认是漫画进度时才丢弃；小说进度(novel 标记或老数据空 extra)一律照常采信，
+            // 不误伤正常小说续读。
+            val savedIndex: Int
+            if (saved?.extra == ReadProgress.KIND_COMIC) {
+                // 漫画进度：页号当章号会跳到末章，丢弃并把章内偏移也清掉，整条进度作废。
+                savedIndex = 0
+                saved = saved.copy(pageIndex = 0, chapterOffset = 0)
+            } else {
+                savedIndex = (saved?.pageIndex ?: 0).coerceAtLeast(0)
+            }
+            _savedProgress.value = saved
+            android.util.Log.i("YGProgress", "read book=$bookId saved=$saved netBook=${repo.networkBook(bookId) != null}")
+
+            val netBook = runCatching { repo.networkBook(bookId) }.getOrNull()
+            if (netBook != null) {
+                loadNetworkBook(netBook, savedIndex)
+            } else {
+                val frags = repo.fragments(bookId)
+                val txtFrag = frags.firstOrNull { it.kind == com.yg.comic.model.FragmentKind.TXT }
+                if (txtFrag != null && txtFrag.sourcePath.isNotBlank()) {
+                    val text = com.yg.comic.engine.TxtLive.readAll(repo.appContext, txtFrag.sourcePath).orEmpty()
+                    _rawText.value = text
+                    _chapters.value = com.yg.comic.engine.TxtLive.splitChapters(text)
+                    rebuildTocDisplay()
+                }
+            }
+            _loaded.value = true
+        }
+        // 替换/净化规则变化（设置页开关/编辑/导入）时，从原文重新净化已加载章节，
+        // 让设置页的改动即时反映到正在读的正文；首次发射时 netToc 为空会安全跳过。
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.replaceRules.collect { repurifyLoadedChapters() }
+        }
+    }
+
     override fun onCleared() {
-        flushReadTime()
         runCatching { stopAloud() }
+        flushReadTime()
         tts?.shutdown()
         tts = null
         networkAudioCache.clear()

@@ -45,6 +45,8 @@ pub struct BookSource {
     pub d_intro: String,
     pub d_cover: String,
     pub d_toc_url: String,
+    /// ruleBookInfo.init：详情规则作用在哪个 JSON 节点上（酷我 `$.data`、企鹅 `$.data.bookInfo`）
+    pub d_init: String,
     // —— toc 规则 ——
     pub t_chapter_list: String,
     pub t_chapter_name: String,
@@ -115,6 +117,7 @@ impl BookSource {
             d_intro: g(&["ruleBookInfo", "intro"]),
             d_cover: g(&["ruleBookInfo", "coverUrl"]),
             d_toc_url: g(&["ruleBookInfo", "tocUrl"]),
+            d_init: g(&["ruleBookInfo", "init"]),
             t_chapter_list: g(&["ruleToc", "chapterList"]),
             t_chapter_name: g(&["ruleToc", "chapterName"]),
             t_chapter_url: g(&["ruleToc", "chapterUrl"]),
@@ -300,21 +303,35 @@ pub fn detail(src: &BookSource, book_url: &str) -> Result<BookDetail, String> {
     let (html, final_url) = fetcher.get_with_base(book_url, &src.header, "")?;
     let base = if final_url.is_empty() { book_url } else { &final_url };
     let c = ctx(src, base, &fetcher);
+    // init：书源的详情规则要作用在 JSON 的子节点上（酷我 $.data、企鹅 $.data.bookInfo）。
+    // 不认 init 时，`$.title`、`{{$.book_id}}`、`{{$.resourceID}}` 全都取不到，
+    // 目录地址被拼成 /novels/api/book//chapters 这种，就是"抓不到目录"的真凶。
+    let body_raw = if src.d_init.trim().is_empty() {
+        html.clone()
+    } else {
+        crate::rule::json_node(src.d_init.trim(), &html).unwrap_or_else(|| html.clone())
+    };
     Ok(BookDetail {
-        name: format_name(&first(&src.d_name, &html, &c)),
-        author: format_author(&first(&src.d_author, &html, &c)),
-        kind: first(&src.d_kind, &html, &c),
-        word_count: first(&src.d_word_count, &html, &c),
-        last_chapter: first(&src.d_last_chapter, &html, &c),
-        intro: first(&src.d_intro, &html, &c),
+        name: format_name(&first(&src.d_name, &body_raw, &c)),
+        author: format_author(&first(&src.d_author, &body_raw, &c)),
+        kind: first(&src.d_kind, &body_raw, &c),
+        word_count: first(&src.d_word_count, &body_raw, &c),
+        last_chapter: first(&src.d_last_chapter, &body_raw, &c),
+        intro: first(&src.d_intro, &body_raw, &c),
         cover_url: {
-            let cv = first(&src.d_cover, &html, &c);
+            let cv = first(&src.d_cover, &body_raw, &c);
             if cv.is_empty() { cv } else { crate::http::abs_url(base, &cv) }
         },
         toc_url: {
-            let t = first(&src.d_toc_url, &html, &c);
+            let t = first(&src.d_toc_url, &body_raw, &c);
             if !t.is_empty() {
-                t
+                // tocUrl 规则常写成相对路径（酷我 `/novels/api/book/{{$.book_id}}/chapters?paging=0`），
+                // 必须按详情页地址补全，否则抓目录时直接"relative URL without a base"。
+                if t.contains(",{") || t.starts_with("http://") || t.starts_with("https://") {
+                    t
+                } else {
+                    crate::http::abs_url(base, &t)
+                }
             } else if let Some(read_url) = detect_meta_content(&html, "og:novel:read_url") {
                 // 目录是独立 URL（写在 og:novel:read_url），书源 tocUrl 规则留空时的兜底
                 let abs = crate::http::abs_url(base, &read_url);
@@ -329,14 +346,27 @@ pub fn detail(src: &BookSource, book_url: &str) -> Result<BookDetail, String> {
 /// 目录
 pub fn toc(src: &BookSource, toc_url: &str) -> Result<Vec<Chapter>, String> {
     let fetcher = UreqFetcher::default();
-    let html = fetcher.get(toc_url, &src.header, "")?;
-    let c = ctx(src, toc_url, &fetcher);
+    // 有些源（企鹅系）目录也要 POST：tocUrl 本身带 `,{method,body}` 选项
+    let (real_url, method, body, charset, extra_hdrs) = crate::http::split_request_full(toc_url, "", 1);
+    let html = if method.is_empty() {
+        fetcher.get(toc_url, &src.header, "")?
+    } else {
+        let hdr = crate::http::merge_headers(&src.header, &extra_hdrs);
+        fetcher.request(&real_url, &hdr, &method, &body, &charset)?
+    };
+    let c = ctx(src, &real_url, &fetcher);
     let items = get_list(&src.t_chapter_list, &html, &c);
     let mut out = Vec::new();
     for item_html in items {
+        let mut url = first(&src.t_chapter_url, &item_html, &c);
+        // 章节 URL 是相对路径时必须补域名：酷我吐的是 `/novels/api/book/123/chapters/456`，
+        // 原样拿去请求就是"正文打不开"（404）。带 `,{...}` 请求选项的保持原样，交给 content() 发 POST。
+        if !url.is_empty() && !url.contains(",{") && !url.starts_with("http://") && !url.starts_with("https://") {
+            url = crate::http::abs_url(&real_url, &url);
+        }
         out.push(Chapter {
             title: first(&src.t_chapter_name, &item_html, &c),
-            url: first(&src.t_chapter_url, &item_html, &c),
+            url,
             is_vip: false,
             is_volume: false,
         });
@@ -354,7 +384,15 @@ pub fn content(src: &BookSource, chapter_url: &str) -> Result<Content, String> {
     let mut guard = 0;
     while !url.is_empty() && guard < 20 {
         guard += 1;
-        let html = match fetcher.get(&url, &src.header, "") {
+        // 章节地址可能是「URL,{"method":"POST","body":{...},"headers":{...}}」这种请求串
+        // （企鹅阅读整站都是 POST 取正文）。以前直接当 URL GET，必然打不开。
+        let (real_url, method, body, charset, extra_hdrs) = crate::http::split_request_full(&url, "", 1);
+        let hdr = crate::http::merge_headers(&src.header, &extra_hdrs);
+        let html = match if method.is_empty() {
+            fetcher.get(&url, &src.header, "")
+        } else {
+            fetcher.request(&real_url, &hdr, &method, &body, &charset)
+        } {
             Ok(h) => h,
             Err(e) => {
                 // 首页必须成功；后续翻页失败时保留已抓到的图片/文字，别整章报错。
@@ -362,7 +400,7 @@ pub fn content(src: &BookSource, chapter_url: &str) -> Result<Content, String> {
                 break;
             }
         };
-        let c = ctx(src, &url, &fetcher);
+        let c = ctx(src, &real_url, &fetcher);
         if title.is_empty() {
             title = first(&src.c_title, &html, &c);
         }

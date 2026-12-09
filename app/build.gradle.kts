@@ -12,8 +12,8 @@ android {
         applicationId = "com.yg.comic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 227
-        versionName = "0.1.227"
+        versionCode = 251
+        versionName = "0.1.251"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             // 发布包只带真机 arm64；本地模拟器实测时传 -PincludeEmulatorAbi 加回 x86_64。
@@ -93,6 +93,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.media3.exoplayer)
+    constraints { implementation(libs.guava.android) }
 
     implementation(libs.miuix.ui)
     implementation(libs.miuix.preference)
@@ -132,6 +134,14 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+
+
+
+
+
+
+
 
 
 

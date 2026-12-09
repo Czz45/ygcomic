@@ -21,7 +21,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
+import androidx.navigation.toRoute
 import androidx.navigation.compose.*
+import com.yg.comic.anime.AnimeShelfStore
+import com.yg.comic.ui.anime.AnimePane
+import com.yg.comic.ui.anime.AnimeShelfRoute
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.ui.shelf.ShelfScreen
@@ -75,6 +79,7 @@ fun AppRoot(store: SettingsStore) {
     }
     // 书架 VM 提升到 Activity 作用域：合集树层级跨导航（进阅读页/导入页再返回）保留，不被 popBackStack 销毁。
     val shelfVm: ShelfViewModel = viewModel { ShelfViewModel(repo, store) }
+    val animeShelf = remember(app) { AnimeShelfStore.from(app) }
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Tab.Home.route
@@ -91,10 +96,14 @@ fun AppRoot(store: SettingsStore) {
     // 状态栏/导航栏避让下放到各页面用 systemBarsIgnoringVisibility（不受状态栏显隐影响）。
     // tab 纯悬浮覆盖：不放 Scaffold.floatingToolbar（miuix 该槽是内联占位、会挤压内容高度），
     // 改为外层 Box 叠加在 Scaffold 之上，只悬浮盖住底部、不占布局、不顶内容、不裁切内容。
-    Box(Modifier.fillMaxSize()) {
+    // tab 悬浮层放在 Scaffold 内部（内容层之上）而不是叠在整个 Scaffold 外面：
+    // miuix 的弹窗（OverlayDialog）由 Scaffold 内置的 MiuixPopupHost 绘制，那层在 Scaffold 之上、
+    // 却在"Scaffold 外面的兄弟节点"之下 —— 之前 tab 放在 Scaffold 外面，弹窗就被 tab 盖住。
+    // 挪进内容层后顺序变成 页面内容 → tab → 弹窗，弹窗永远在 tab 上方。
     Scaffold(
         contentWindowInsets = WindowInsets(0),
     ) { _ ->
+        Box(Modifier.fillMaxSize()) {
         // 封面展开共享元素转场：书架封面 → 阅读页，用 sharedBounds 做 container transform。
         // NavHost 必须是 SharedTransitionLayout 的内容，两个 scope 才能跨页面配对。
         SharedTransitionLayout(Modifier.fillMaxSize()) {
@@ -111,13 +120,15 @@ fun AppRoot(store: SettingsStore) {
         ) {
             composable(Tab.Home.route) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
-                    HomeScreen(navController, repo)
+                    HomeScreen(navController, repo, animeShelf)
                 }
             }
             composable(Tab.Shelf.route) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
                     ShelfScreen(
                         repo, store, navController, shelfVm,
+                        animeShelf = animeShelf,
+                        onOpenAnime = { navController.navigate(AnimeShelfRoute(it)) { launchSingleTop = true } },
                         sharedTransitionScope = this@SharedTransitionLayout,
                         animatedVisibilityScope = this@composable,
                     )
@@ -149,6 +160,17 @@ fun AppRoot(store: SettingsStore) {
                     sharedTransitionScope = this@SharedTransitionLayout,
                     animatedVisibilityScope = this@composable,
                 )
+            }
+            composable<AnimeShelfRoute> { entry ->
+                val route = entry.toRoute<AnimeShelfRoute>()
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    AnimePane(
+                        shelf = animeShelf,
+                        modifier = Modifier.fillMaxSize(),
+                        shelfKey = route.showKey,
+                        onReturnFromShelf = { navController.popBackStack() },
+                    )
+                }
             }
             composable("import") { ImportScreen(repo, onBack = { navController.popBackStack() }) }
             composable(
@@ -219,24 +241,22 @@ fun AppRoot(store: SettingsStore) {
             }
         }
         } // SharedTransitionLayout
-    }
-    // 悬浮 tab 覆盖层：与 Scaffold 内容同处一个 Box，measure 时不占内容布局，
-    // 直接悬浮在底部；内容能滚到它后面、下方和四周直接看到内容。
-    if (showTabs) {
-        // 包裹 Box 只 wrapContent 再 align 到底部居中——它是外层 Box 的直接子项，align 生效。
-        // 不要给这个 Box 加 fillMaxSize（撑满后 align 失效会让 tab 跑到左上角）。
-        Box(Modifier.align(Alignment.BottomCenter)) {
-            PillTabBar(
-                tabs = TABS,
-                currentRoute = currentRoute,
-                onSelect = { tab ->
-                    navController.navigate(tab.route) {
-                        popUpTo(Tab.Home.route) { inclusive = false }
-                        launchSingleTop = true
-                    }
-                },
-            )
+        // 悬浮 tab：放在内容层 Box 里、NavHost 之后 —— 盖住页面内容，但仍在 Scaffold 弹窗宿主之下。
+        // 包裹 Box 只 wrapContent 再 align 到底部居中（fillMaxSize 会让 align 失效跑到左上角）。
+        if (showTabs) {
+            Box(Modifier.align(Alignment.BottomCenter)) {
+                PillTabBar(
+                    tabs = TABS,
+                    currentRoute = currentRoute,
+                    onSelect = { tab ->
+                        navController.navigate(tab.route) {
+                            popUpTo(Tab.Home.route) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                )
+            }
         }
     }
-    }
+}
 }

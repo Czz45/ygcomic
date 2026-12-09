@@ -41,6 +41,7 @@ import com.yg.comic.data.ORIGIN_MIHON
 import com.yg.comic.data.ORIGIN_YICIYUAN
 import com.yg.comic.data.originTypeOf
 import com.yg.comic.source.SearchBook
+import com.yg.comic.ui.anime.AnimePane
 import com.yg.comic.ui.components.DialogActions
 import com.yg.comic.ui.components.LargeTitle
 import com.yg.comic.ui.detail.SharedBookDetail
@@ -109,9 +110,10 @@ private fun HomeSourceIcon(name: String, packageName: String) {
  * 首页：顶部搜索框 + 切换网站的源（按类型/分组/订阅）+ 选中源后按分类预览网站内部小说。
  */
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
     nav: NavController,
     repo: BookRepository,
+    animeShelf: com.yg.comic.anime.AnimeShelfStore,
     vm: HomeViewModel = viewModel { HomeViewModel(repo) },
 ) {
     val sources by vm.enabledSources.collectAsState()
@@ -1031,8 +1033,10 @@ fun HomeScreen(
                         }
                     }
                 }
+            } else if (selectedHomeTab == 4) {
+                AnimePane(shelf = animeShelf, modifier = Modifier.fillMaxWidth().weight(1f))
             } else {
-                // 其它分类先做预留占位页，后续接入真实内容（听书/短剧/番剧）。
+                // 其余未接入的首页分类保留占位页。
                 Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         val icons = listOf(

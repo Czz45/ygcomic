@@ -66,6 +66,11 @@ fn ensure_html_extract(rule: &str) -> String {
     if r.ends_with("@html") || r.ends_with("@content") {
         return r.to_string();
     }
+    // JSON 规则（`$.data.content` / `@json:...`）取出来就是纯文本字段，
+    // 追加 @html 会让 JSONPath 变成非法路径，整章正文取空 —— 酷我/企鹅这类 API 源全中招。
+    if r.starts_with('$') || r.starts_with("@json:") {
+        return r.to_string();
+    }
     // CSS / @@ → 追加 @html
     if r.starts_with("@css:") || r.starts_with("@@") {
         return format!("{r}@html");

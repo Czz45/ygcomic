@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anime_import_sources">导入番剧源</string>
+    <string name="anime_source_count">已配置 %1$d 个源</string>
+    <string name="anime_loading">正在读取番剧源…</string>
+    <string name="anime_add_sources">还没有番剧源</string>
+    <string name="anime_search_label">番名或别名</string>
+    <string name="anime_search">搜索</string>
+    <string name="anime_search_empty">没有找到匹配的番剧</string>
+    <string name="anime_search_failed">搜索失败，请检查网络或源配置。</string>
+    <string name="anime_sources_failed">番剧源暂时不可用。</string>
+    <string name="anime_source_failed">%1$s 暂时不可用</string>
+    <string name="anime_invalid_config">无法读取番剧源配置，请选择有效的 JSON 文件。</string>
+    <string name="anime_engine_unavailable">番剧引擎未能载入。</string>
+    <string name="anime_resume_unavailable">找不到上次观看的那一集。</string>
+    <string name="anime_title_season">%1$s · 第 %2$d 季</string>
+    <string name="anime_episode">第 %1$d 集</string>
+    <string name="anime_episode_title">第 %1$d 集 · %2$s</string>
+    <string name="anime_return_results">返回搜索结果</string>
+    <string name="anime_return_episodes">返回选集</string>
+    <string name="anime_continue">继续观看</string>
+    <string name="anime_continue_detail">%1$s · 第 %2$d 集 · %3$s</string>
+    <string name="anime_loading_video">正在加载本集…</string>
+    <string name="anime_switching_source">当前源播放失败，正在换源…</string>
+    <string name="anime_no_playable_source">没有可播放的同集片源。</string>
+    <string name="anime_current_source">当前：%1$s</string>
+    <string name="anime_retry">重试</string>
+    <string name="anime_play">播放</string>
+    <string name="anime_pause">暂停</string>
+    <string name="anime_progress">播放进度</string>
+    <string name="anime_source_limit">最多配置两个番剧源。原有番剧源未更改。</string>
+    <string name="anime_shelf_filter">番剧</string>
+    <string name="anime_shelf_empty">书架还没有番剧</string>
+    <string name="anime_add_to_shelf">加入书架</string>
+    <string name="anime_remove_from_shelf">移出书架</string>
+    <string name="anime_return_shelf">返回书架</string>
+    <string name="anime_shelf_unavailable">暂时找不到这季番剧。请检查网络和番剧源。</string>
+</resources>

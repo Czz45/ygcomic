@@ -1,32 +1,34 @@
 package com.yg.comic.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.tts.NetworkTtsRegistry
 import com.yg.comic.tts.TtsPreviewPlayer
 import com.yg.comic.tts.TtsProfile
+import com.yg.comic.tts.TtsVoiceOption
 import com.yg.comic.ui.components.DialogActions
 import com.yg.comic.ui.components.LargeTitle
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.*
+import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 朗读设置独立页：管理多套朗读配置（各带自己的 API Key / 音色 / 风格 / 语速等），
- * 点选一套作为当前生效配置；下面编辑的就是当前这套。书架和小说阅读器都跳这里。
+ * 朗读设置独立页：多套配置各自带 API Key / 音色 / 风格 / 语速；点一行切换当前生效的一套，
+ * 下面改的参数只作用于当前配置。
+ *
+ * 版面全部走 Miuix 原生组件（Card / BasicComponent / TabRow / RadioButton / Slider / TextField / Button），
+ * 与 App 其它设置页保持同一套观感，不再自绘圆角块和选中态。
  */
 @Composable
 fun TtsSettingsScreen(store: SettingsStore, onBack: () -> Unit) {
@@ -34,175 +36,377 @@ fun TtsSettingsScreen(store: SettingsStore, onBack: () -> Unit) {
     val profiles by store.ttsProfiles.collectAsState(emptyList())
     val active by store.activeTtsProfile.collectAsState(TtsProfile())
 
-    // 当前配置的各单项值：getter/setter 都已改为读写 active profile
     val engine by store.ttsEngine.collectAsState("system")
     val providerId by store.ttsProvider.collectAsState(NetworkTtsRegistry.defaultId)
     val apiKey by store.ttsApiKey.collectAsState("")
-    val voice by store.ttsVoice.collectAsState("Chloe")
+    val baseUrl by store.ttsBaseUrl.collectAsState("")
+    val model by store.ttsModel.collectAsState("")
+    val protocolOverride by store.ttsProtocol.collectAsState("")
+    val authMode by store.ttsAuthMode.collectAsState("bearer")
+    val voice by store.ttsVoice.collectAsState("mimo_default")
     val style by store.ttsStyle.collectAsState("")
     val format by store.ttsFormat.collectAsState("wav")
     val volume by store.ttsVolume.collectAsState(1f)
     val cacheSegments by store.ttsCacheSegments.collectAsState(-1)
     val rate by store.ttsRate.collectAsState(1f)
-    val provider = NetworkTtsRegistry.get(providerId) ?: NetworkTtsRegistry.providers.firstOrNull()
+    val preset = NetworkTtsRegistry.preset(providerId)
+    val isCustom = providerId == "custom"
+    val provider = NetworkTtsRegistry.providerFor(active)
+
+    // 音色：内置预设 + 远端拉取到的（切换服务商后清空远端缓存，免串台）
+    var extraVoices by remember(providerId) { mutableStateOf<List<TtsVoiceOption>>(emptyList()) }
+    val presetVoices = provider.capabilities.voices
+    val allVoices = presetVoices + extraVoices.filter { e -> presetVoices.none { it.id == e.id } }
+    var voiceSheet by remember { mutableStateOf(false) }
+    var voiceInput by remember { mutableStateOf("") }
+    var showVoiceInput by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshMsg by remember { mutableStateOf<String?>(null) }
 
     var showNameEditor by remember { mutableStateOf(false) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var nameInput by remember { mutableStateOf("") }
 
-    // 试听播放器：复用与小说阅读器相同的朗读链路，只播一段固定示例文本。
     val context = LocalContext.current
-    var previewPlaying by remember { mutableStateOf(false) }
+    var previewState by remember { mutableIntStateOf(TtsPreviewPlayer.STATE_IDLE) }
     var previewMessage by remember { mutableStateOf<String?>(null) }
-    // 试听文本：用户可粘贴自定义内容，空着就由播放器用内置示例兜底。
     var previewInput by remember { mutableStateOf("") }
     val previewPlayer = remember {
         TtsPreviewPlayer(context, scope, onState = { state, msg ->
-            previewPlaying = state == TtsPreviewPlayer.STATE_PLAYING
+            previewState = state
             previewMessage = msg
         })
     }
     DisposableEffect(Unit) { onDispose { previewPlayer.release() } }
+    val busy = previewState != TtsPreviewPlayer.STATE_IDLE
 
     Scaffold { _ ->
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
             LargeTitle(title = "朗读设置", onBack = onBack)
 
-            Text("朗读配置", fontSize = MiuixTheme.textStyles.subtitle.fontSize,
-                fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-            Text("点“使用”切换当前配置；下面改的参数只影响当前这套，换套配置各自独立。",
-                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-
-            profiles.forEach { p ->
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(p.name, fontWeight = if (p.id == active.id) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = MiuixTheme.textStyles.body1.fontSize,
-                                color = MiuixTheme.colorScheme.onSurface)
-                            Text(ttsEngineLabel(p.engine) + if (p.id == active.id) " · 当前使用" else "",
-                                fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        }
-                        TextButton(text = if (p.id == active.id) "使用中" else "使用", onClick = {
-                            if (p.id != active.id) scope.launch { store.setActiveTtsProfile(p.id) }
-                        })
-                        IconButton(onClick = { editingId = p.id; nameInput = p.name; showNameEditor = true }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "重命名")
-                        }
-                        IconButton(onClick = { scope.launch { store.duplicateTtsProfile(p.id) } }) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = "复制")
-                        }
-                        IconButton(onClick = { scope.launch { store.deleteTtsProfile(p.id) } }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "删除")
-                        }
-                    }
+            // ---------- 配置 ----------
+            SmallTitle("朗读配置", modifier = Modifier.padding(horizontal = 4.dp))
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                profiles.forEachIndexed { index, p ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp))
+                    val current = p.id == active.id
+                    BasicComponent(
+                        title = p.name,
+                        summary = profileSummary(p, current),
+                        onClick = { if (!current) scope.launch { store.setActiveTtsProfile(p.id) } },
+                        endActions = {
+                            if (current) {
+                                Text(
+                                    "使用中",
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                            }
+                            IconButton(onClick = { editingId = p.id; nameInput = p.name; showNameEditor = true }) {
+                                Icon(
+                                    Icons.Filled.Edit, contentDescription = "重命名",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(onClick = { scope.launch { store.duplicateTtsProfile(p.id) } }) {
+                                Icon(
+                                    Icons.Filled.ContentCopy, contentDescription = "复制",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(onClick = { scope.launch { store.deleteTtsProfile(p.id) } }) {
+                                Icon(
+                                    Icons.Filled.Delete, contentDescription = "删除",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        },
+                    )
                 }
+                if (profiles.isNotEmpty()) HorizontalDivider(Modifier.padding(start = 16.dp))
+                BasicComponent(
+                    title = "新增配置",
+                    onClick = {
+                        editingId = null
+                        nameInput = "配置 ${profiles.size + 1}"
+                        showNameEditor = true
+                    },
+                    endActions = {
+                        Icon(
+                            Icons.Filled.Add, contentDescription = null,
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                )
             }
 
-            TextButton(text = "+ 新增配置",
-                onClick = { editingId = null; nameInput = "配置 ${profiles.size + 1}"; showNameEditor = true },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            // ---------- 引擎 ----------
+            SmallTitle("朗读引擎", modifier = Modifier.padding(horizontal = 4.dp))
+            TabRow(
+                tabs = listOf("系统 TTS", "网络 TTS", "本地模型"),
+                selectedTabIndex = listOf("system", "network", "local").indexOf(engine).coerceAtLeast(0),
+                onTabSelected = { i -> scope.launch { store.setTtsEngine(listOf("system", "network", "local")[i]) } },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            )
 
-            Spacer(Modifier.height(8.dp))
-            Text("当前配置参数：${active.name}", fontSize = MiuixTheme.textStyles.subtitle.fontSize,
-                fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-
-            SegRow("引擎", listOf("系统 TTS", "网络 TTS", "本地大模型"),
-                listOf("system", "network", "local").indexOf(engine).coerceAtLeast(0)
-            ) { i -> scope.launch { store.setTtsEngine(listOf("system", "network", "local")[i]) } }
-
+            SmallTitle("朗读语速", modifier = Modifier.padding(horizontal = 4.dp))
             run {
                 val rates = listOf(0.8f, 1.0f, 1.2f, 1.5f, 1.8f)
-                val labels = rates.map { String.format("%.1f×", it) }
                 val idx = rates.indexOfFirst { kotlin.math.abs(it - rate) < 0.01f }.coerceAtLeast(0)
-                SegRow("朗读语速", labels, idx) { i -> scope.launch { store.setTtsRate(rates[i]) } }
+                TabRow(
+                    tabs = rates.map { String.format("%.1f×", it) },
+                    selectedTabIndex = idx,
+                    onTabSelected = { i -> scope.launch { store.setTtsRate(rates[i]) } },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                )
             }
 
             if (engine == "network") {
-                Text("网络 TTS · 参数从引擎能力读取，失败自动回退系统朗读",
-                    fontSize = MiuixTheme.textStyles.body2.fontSize,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-                if (NetworkTtsRegistry.providers.size > 1) {
-                    SegRow("服务商", NetworkTtsRegistry.providers.map { it.displayName },
-                        NetworkTtsRegistry.providers.indexOfFirst { it.id == providerId }.coerceAtLeast(0)
-                    ) { i -> scope.launch { store.setTtsProvider(NetworkTtsRegistry.providers[i].id) } }
-                }
+                // ---------- 服务 ----------
+                SmallTitle("服务", modifier = Modifier.padding(horizontal = 4.dp))
+                TabRow(
+                    tabs = NetworkTtsRegistry.presets.map { it.displayName },
+                    selectedTabIndex = NetworkTtsRegistry.presets.indexOfFirst { it.id == providerId }.coerceAtLeast(0),
+                    onTabSelected = { i -> scope.launch { store.applyTtsPreset(NetworkTtsRegistry.presets[i].id) } },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                TextField(
+                    value = baseUrl,
+                    onValueChange = { scope.launch { store.setTtsBaseUrl(it) } },
+                    label = if (isCustom) "服务地址 Base URL（必填）" else "服务地址（留空用默认）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+                TextField(
+                    value = model,
+                    onValueChange = { scope.launch { store.setTtsModel(it) } },
+                    label = if (isCustom) "模型名（必填）" else "模型名（留空用默认）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                )
                 TextField(
                     value = apiKey,
                     onValueChange = { scope.launch { store.setTtsApiKey(it) } },
-                    label = if (provider?.capabilities?.requiresApiKey == true) "API Key（必填）" else "API Key（可选）",
+                    label = if (provider.capabilities.requiresApiKey) "Token / API Key（必填）" else "Token / API Key（可选）",
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 )
-                if (provider != null) {
-                    val caps = provider.capabilities
-                    if (caps.voices.isNotEmpty()) {
-                        SegRow("音色", caps.voices.map { it.label },
-                            caps.voices.indexOfFirst { it.id == voice }.coerceAtLeast(0)
-                        ) { i -> scope.launch { store.setTtsVoice(caps.voices[i].id) } }
-                    }
-                    if (caps.styles.isNotEmpty()) {
-                        SegRow("朗读风格", caps.styles.map { it.label },
-                            caps.styles.indexOfFirst { it.id == style }.coerceAtLeast(0)
-                        ) { i -> scope.launch { store.setTtsStyle(caps.styles[i].id) } }
-                    }
-                    if (caps.formats.isNotEmpty()) {
-                        SegRow("音频格式", caps.formats.map { it.uppercase() },
-                            caps.formats.indexOf(format).coerceAtLeast(0)
-                        ) { i -> scope.launch { store.setTtsFormat(caps.formats[i]) } }
-                    }
-                    run {
-                        val labels = listOf("不缓存", "全部", "前20段", "前100段")
-                        val values = listOf(-1, 0, 20, 100)
-                        val idx = values.indexOf(cacheSegments).coerceAtLeast(0)
-                        SegRow("缓存段落数", labels, idx) { i -> scope.launch { store.setTtsCacheSegments(values[i]) } }
+                if (isCustom) {
+                    LabeledTabRow(
+                        label = "接口协议",
+                        tabs = listOf("speech（二进制音频）", "chat（base64）"),
+                        selected = listOf("speech", "chat")
+                            .indexOf(protocolOverride.ifBlank { preset.protocol }).coerceAtLeast(0),
+                        onSelect = { i ->
+                            scope.launch { store.setTtsProtocol(listOf("speech", "chat")[i]) }
+                        },
+                    )
+                    LabeledTabRow(
+                        label = "认证方式",
+                        tabs = listOf("Bearer", "api-key", "x-api-key", "不加头"),
+                        selected = listOf("bearer", "api-key", "x-api-key", "none")
+                            .indexOf(authMode.ifBlank { "bearer" }).coerceAtLeast(0),
+                        onSelect = { i ->
+                            scope.launch { store.setTtsAuthMode(listOf("bearer", "api-key", "x-api-key", "none")[i]) }
+                        },
+                    )
+                }
+                if (preset.hint.isNotBlank()) {
+                    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        BasicComponent(summary = preset.hint)
                     }
                 }
-                NumSlider("朗读音量", volume, 0f..1f, { "${(it * 100).toInt()}%" }) {
-                    scope.launch { store.setTtsVolume(it) }
+
+                // ---------- 音色 ----------
+                SmallTitle("音色", modifier = Modifier.padding(horizontal = 4.dp))
+                val caps = provider.capabilities
+                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    BasicComponent(
+                        title = "音色",
+                        summary = allVoices.firstOrNull { it.id == voice }?.label
+                            ?: if (voice.isBlank()) "未选择" else voice,
+                        onClick = { voiceSheet = true },
+                        endActions = {
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        },
+                    )
+                    HorizontalDivider(Modifier.padding(start = 16.dp))
+                    BasicComponent(
+                        title = if (refreshing) "正在获取音色…" else "刷新音色列表",
+                        summary = refreshMsg ?: "向服务端要音色；官方接口没有列表，自建/中转站常支持",
+                        enabled = !refreshing,
+                        onClick = {
+                            if (!refreshing) {
+                                scope.launch {
+                                    refreshing = true
+                                    refreshMsg = null
+                                    val got = runCatching {
+                                        com.yg.comic.tts.fetchRemoteVoices(active)
+                                    }.getOrNull().orEmpty()
+                                    extraVoices = got
+                                    refreshing = false
+                                    refreshMsg = if (got.isEmpty()) {
+                                        "这个服务没有音色列表接口，继续用内置音色"
+                                    } else {
+                                        "已拉取 ${got.size} 个音色"
+                                    }
+                                }
+                            }
+                        },
+                        endActions = {
+                            Icon(Icons.Filled.Refresh, contentDescription = null,
+                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        },
+                    )
                 }
+
+                // ---------- 风格 ----------
+                if (caps.styles.isNotEmpty()) {
+                    SmallTitle("朗读风格", modifier = Modifier.padding(horizontal = 4.dp))
+                    TabRow(
+                        tabs = caps.styles.map { it.label },
+                        selectedTabIndex = caps.styles.indexOfFirst { it.id == style }.coerceAtLeast(0),
+                        onTabSelected = { i -> scope.launch { store.setTtsStyle(caps.styles[i].id) } },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
+                }
+
+                // ---------- 输出 ----------
+                SmallTitle("输出", modifier = Modifier.padding(horizontal = 4.dp))
+                if (caps.formats.isNotEmpty()) {
+                    LabeledTabRow(
+                        label = "音频格式",
+                        tabs = caps.formats.map { it.uppercase() },
+                        selected = caps.formats.indexOf(format).coerceAtLeast(0),
+                        onSelect = { i -> scope.launch { store.setTtsFormat(caps.formats[i]) } },
+                    )
+                }
+                run {
+                    val values = listOf(-1, 0, 20, 100)
+                    LabeledTabRow(
+                        label = "缓存段落数",
+                        tabs = listOf("不缓存", "全部", "前 20 段", "前 100 段"),
+                        selected = values.indexOf(cacheSegments).coerceAtLeast(0),
+                        onSelect = { i -> scope.launch { store.setTtsCacheSegments(values[i]) } },
+                    )
+                }
+                VolumeCard(volume) { scope.launch { store.setTtsVolume(it) } }
             } else if (engine == "local") {
-                Text("本地大模型朗读尚未开放，当前将使用系统朗读。架构已预留同级选项，后续接入无需改动界面。",
-                    fontSize = MiuixTheme.textStyles.body2.fontSize,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    BasicComponent(
+                        title = "本地大模型朗读",
+                        summary = "尚未开放，当前将使用系统朗读；架构已预留同级入口，接入后无需改界面。",
+                    )
+                }
             }
 
-            // 试听：用当前配置的音色/语速/风格/格式朗读一段固定示例文本，调完参数即可当场验证。
-            Spacer(Modifier.height(8.dp))
-            Text("试听", fontSize = MiuixTheme.textStyles.subtitle.fontSize,
-                fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-            Text("可粘贴任意文本试听当前音色/语速/风格；留空则用内置示例文本。",
-                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            // ---------- 试听 ----------
+            SmallTitle("试听", modifier = Modifier.padding(horizontal = 4.dp))
             TextField(
                 value = previewInput,
                 onValueChange = { previewInput = it },
-                label = "试听文本（可粘贴，留空用示例）",
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                label = "试听文本（留空用示例）",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             )
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = {
-                        if (previewPlaying) previewPlayer.stop()
-                        else previewPlayer.preview(active, previewInput)
+            Button(
+                onClick = { if (busy) previewPlayer.stop() else previewPlayer.preview(active, previewInput) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                    .height(48.dp),
+                colors = if (busy) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColorsPrimary(),
+                cornerRadius = 24.dp,
+            ) {
+                Icon(
+                    if (busy) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when (previewState) {
+                        TtsPreviewPlayer.STATE_SYNTHESIZING -> "停止（合成中…）"
+                        TtsPreviewPlayer.STATE_PLAYING -> "停止试听"
+                        else -> "试听当前配置"
                     },
-                    colors = ButtonDefaults.buttonColorsPrimary(),
-                ) { Text(if (previewPlaying) "停止试听" else "▶ 试听当前配置") }
+                )
             }
-            if (previewMessage != null) {
-                Text(previewMessage!!, fontSize = MiuixTheme.textStyles.body2.fontSize,
+            previewMessage?.let { msg ->
+                Text(
+                    msg,
+                    style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                )
+            }
+            Text(
+                "点一下直接出声；MiMo 走流式，首包几百毫秒。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+            )
+        }
+    }
+
+    if (voiceSheet) {
+        OverlayBottomSheet(show = true, title = "选择音色", onDismissRequest = { voiceSheet = false }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(max = 560.dp)) {
+                allVoices.forEach { v ->
+                    BasicComponent(
+                        title = v.label.substringBefore(" · "),
+                        summary = v.label.substringAfter(" · ", "").ifBlank { null },
+                        onClick = {
+                            scope.launch { store.setTtsVoice(v.id) }
+                            voiceSheet = false
+                        },
+                        endActions = { RadioButton(selected = v.id == voice, onClick = null) },
+                    )
+                    HorizontalDivider(Modifier.padding(start = 16.dp))
+                }
+                BasicComponent(
+                    title = "自定义音色 id",
+                    summary = "服务商文档里没列出的音色，直接填 id",
+                    onClick = {
+                        voiceInput = voice
+                        voiceSheet = false
+                        showVoiceInput = true
+                    },
+                    endActions = {
+                        Icon(Icons.Filled.Edit, contentDescription = null,
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    },
+                )
+            }
+        }
+    }
+
+    if (showVoiceInput) {
+        OverlayDialog(show = true, title = "自定义音色 id", onDismissRequest = { showVoiceInput = false }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                TextField(
+                    value = voiceInput,
+                    onValueChange = { voiceInput = it },
+                    label = "音色 id",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                DialogActions(
+                    cancelText = "取消",
+                    confirmText = "保存",
+                    confirmEnabled = voiceInput.isNotBlank(),
+                    onCancel = { showVoiceInput = false },
+                    onConfirm = {
+                        val v = voiceInput.trim()
+                        scope.launch { store.setTtsVoice(v) }
+                        showVoiceInput = false
+                    },
+                )
             }
         }
     }
@@ -236,43 +440,63 @@ fun TtsSettingsScreen(store: SettingsStore, onBack: () -> Unit) {
     }
 }
 
-private fun ttsEngineLabel(engine: String) = when (engine) {
-    "system" -> "系统 TTS"
-    "network" -> "网络 TTS"
-    "local" -> "本地大模型"
-    else -> engine
+/** 配置行副标题：引擎 · 服务 · 音色。 */
+private fun profileSummary(p: TtsProfile, current: Boolean): String {
+    val parts = buildString {
+        append(
+            when (p.engine) {
+                "system" -> "系统 TTS"
+                "network" -> "网络 TTS"
+                "local" -> "本地大模型"
+                else -> p.engine
+            }
+        )
+        if (p.engine == "network") {
+            append(" · ").append(NetworkTtsRegistry.preset(p.providerId).displayName)
+            val v = NetworkTtsRegistry.preset(p.providerId).voices.firstOrNull { it.id == p.voice }
+            if (v != null) append(" · ").append(v.label.substringBefore(" · "))
+        }
+    }
+    return parts
 }
 
+/** 带小标题的分段选择：标题走 Miuix 文本样式，控件走原生 TabRow。 */
 @Composable
-private fun NumSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, format: (Float) -> String, onChange: (Float) -> Unit) {
-    var local by remember(value) { mutableStateOf(value) }
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
-            Spacer(Modifier.weight(1f))
-            Text(format(local), fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        }
-        Slider(value = local, onValueChange = { local = it }, onValueChangeFinished = { onChange(local) }, valueRange = range)
+private fun LabeledTabRow(label: String, tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text(
+            label,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(start = 20.dp, bottom = 6.dp),
+        )
+        TabRow(
+            tabs = tabs,
+            selectedTabIndex = selected,
+            onTabSelected = onSelect,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        )
     }
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** 音量：一行「朗读音量 + 百分比」+ 原生 Slider。 */
 @Composable
-private fun SegRow(label: String, labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
-        Spacer(Modifier.height(6.dp))
-        // 音色/风格选项可能十来个，单行 weight(1f) 会挤成一团看不清；改成按内容宽度自动换行。
-        androidx.compose.foundation.layout.FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            labels.forEachIndexed { i, text ->
-                Button(onClick = { onSelect(i) },
-                    colors = if (i == selected) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors(),
-                ) { Text(text, maxLines = 1, fontSize = 12.sp) }
-            }
+private fun VolumeCard(value: Float, onChange: (Float) -> Unit) {
+    var local by remember(value) { mutableStateOf(value) }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Column {
+            BasicComponent(
+                title = "朗读音量",
+                summary = "${(local * 100).toInt()}%",
+                endActions = null,
+            )
+            Slider(
+                value = local,
+                onValueChange = { local = it },
+                onValueChangeFinished = { onChange(local) },
+                valueRange = 0f..1f,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         }
     }
 }

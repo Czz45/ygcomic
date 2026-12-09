@@ -56,6 +56,10 @@ class SettingsStore(private val context: Context) {
         val NOVEL_VARIANT = stringPreferencesKey("novel_variant")
         val NOVEL_TEXT_COLOR = longPreferencesKey("novel_text_color")
         val NOVEL_ANIMATION = stringPreferencesKey("novel_animation")
+        val NOVEL_BG_IMAGE = stringPreferencesKey("novel_bg_image")
+        val NOVEL_BG_IMAGE_ALPHA = floatPreferencesKey("novel_bg_image_alpha")
+        val NOVEL_BG_IMAGE_BLUR = floatPreferencesKey("novel_bg_image_blur")
+        val NOVEL_BOOK_OVERRIDES = stringPreferencesKey("novel_book_overrides")
         // 阅读时间统计
         val READ_DATE = stringPreferencesKey("read_date")
         val TODAY_READ_MS = longPreferencesKey("today_read_ms")
@@ -165,8 +169,88 @@ class SettingsStore(private val context: Context) {
             background = p[Keys.NOVEL_BG] ?: 0xFF2B2B2BL,
             textColor = p[Keys.NOVEL_TEXT_COLOR] ?: 0xFFCFC8BCL,
             animation = runCatching { PageAnimation.valueOf(p[Keys.NOVEL_ANIMATION] ?: "SLIDE") }.getOrDefault(PageAnimation.SLIDE),
+            bgImage = p[Keys.NOVEL_BG_IMAGE] ?: "",
+            bgImageAlpha = p[Keys.NOVEL_BG_IMAGE_ALPHA] ?: 0.35f,
+            bgImageBlur = p[Keys.NOVEL_BG_IMAGE_BLUR] ?: 10f,
         )
     }
+
+    /**
+     * 单本书的独立阅读设置：bookId → 覆盖配置。
+     * 编码用竖线分隔的自定义串（字段固定顺序），避免给模型加 @Serializable 影响别的序列化路径。
+     */
+    val novelOverrides: Flow<Map<Long, NovelSettings>> = context.dataStore.data.map { p ->
+        val raw = p[Keys.NOVEL_BOOK_OVERRIDES] ?: ""
+        if (raw.isBlank()) emptyMap()
+        else raw.split('\n').mapNotNull { line ->
+            val parts = line.split('|')
+            if (parts.size < 19) return@mapNotNull null
+            val id = parts[0].toLongOrNull() ?: return@mapNotNull null
+            val ns = runCatching {
+                NovelSettings(
+                    fontSize = parts[1].toFloat(),
+                    lineHeightMul = parts[2].toFloat(),
+                    letterSpacing = parts[3].toFloat(),
+                    font = NovelFont.valueOf(parts[4]),
+                    fontWeight = NovelWeight.valueOf(parts[5]),
+                    variant = ChineseVariant.valueOf(parts[6]),
+                    paragraphSpacing = parts[7].toFloat(),
+                    sideMargin = parts[8].toFloat(),
+                    verticalMargin = parts[9].toFloat(),
+                    indentFirstLine = parts[10] == "1",
+                    autoParagraph = parts[11] == "1",
+                    background = parts[12].toLong(),
+                    textColor = parts[13].toLong(),
+                    animation = PageAnimation.valueOf(parts[14]),
+                    bgImage = parts[15],
+                    bgImageAlpha = parts[16].toFloat(),
+                    bgImageBlur = parts[17].toFloat(),
+                )
+            }.getOrNull() ?: return@mapNotNull null
+            id to ns
+        }.toMap()
+    }
+
+    private fun encodeOverride(bookId: Long, ns: NovelSettings): String = listOf(
+        bookId.toString(), ns.fontSize.toString(), ns.lineHeightMul.toString(),
+        ns.letterSpacing.toString(), ns.font.name, ns.fontWeight.name, ns.variant.name,
+        ns.paragraphSpacing.toString(), ns.sideMargin.toString(), ns.verticalMargin.toString(),
+        if (ns.indentFirstLine) "1" else "0", if (ns.autoParagraph) "1" else "0",
+        ns.background.toString(), ns.textColor.toString(), ns.animation.name,
+        ns.bgImage.replace('\n', ' '), ns.bgImageAlpha.toString(), ns.bgImageBlur.toString(),
+    ).joinToString("|")
+
+    /** 写入/清除某本书的独立配置；传 null 表示回到跟随全局。 */
+    suspend fun setNovelBookOverride(bookId: Long, ns: NovelSettings?) = context.dataStore.edit { p ->
+        val raw = p[Keys.NOVEL_BOOK_OVERRIDES] ?: ""
+        val keep = if (raw.isBlank()) emptyList() else raw.split('\n').filter { it.isNotBlank() && !it.startsWith("$bookId|") }
+        p[Keys.NOVEL_BOOK_OVERRIDES] = if (ns == null) keep.joinToString("\n")
+        else (keep + encodeOverride(bookId, ns)).joinToString("\n")
+    }
+
+    /** 一次性写入整套小说设置（供「设置面板统一提交」用）。 */
+    suspend fun setNovelSettingsAll(ns: NovelSettings) = context.dataStore.edit { p ->
+        p[Keys.NOVEL_FONT_SIZE] = ns.fontSize
+        p[Keys.NOVEL_LINE_HEIGHT] = ns.lineHeightMul
+        p[Keys.NOVEL_LETTER_SPACING] = ns.letterSpacing
+        p[Keys.NOVEL_FONT] = ns.font.name
+        p[Keys.NOVEL_WEIGHT] = ns.fontWeight.name
+        p[Keys.NOVEL_VARIANT] = ns.variant.name
+        p[Keys.NOVEL_PARA_SPACING] = ns.paragraphSpacing
+        p[Keys.NOVEL_SIDE_MARGIN] = ns.sideMargin
+        p[Keys.NOVEL_VERTICAL_MARGIN] = ns.verticalMargin
+        p[Keys.NOVEL_INDENT] = ns.indentFirstLine
+        p[Keys.NOVEL_AUTO_PARA] = ns.autoParagraph
+        p[Keys.NOVEL_BG] = ns.background
+        p[Keys.NOVEL_TEXT_COLOR] = ns.textColor
+        p[Keys.NOVEL_ANIMATION] = ns.animation.name
+        p[Keys.NOVEL_BG_IMAGE] = ns.bgImage
+        p[Keys.NOVEL_BG_IMAGE_ALPHA] = ns.bgImageAlpha
+        p[Keys.NOVEL_BG_IMAGE_BLUR] = ns.bgImageBlur
+    }
+    suspend fun setNovelBgImage(v: String) = context.dataStore.edit { it[Keys.NOVEL_BG_IMAGE] = v }
+    suspend fun setNovelBgImageAlpha(v: Float) = context.dataStore.edit { it[Keys.NOVEL_BG_IMAGE_ALPHA] = v }
+    suspend fun setNovelBgImageBlur(v: Float) = context.dataStore.edit { it[Keys.NOVEL_BG_IMAGE_BLUR] = v }
     suspend fun setNovelFontSize(v: Float) = context.dataStore.edit { it[Keys.NOVEL_FONT_SIZE] = v }
     suspend fun setNovelLineHeight(v: Float) = context.dataStore.edit { it[Keys.NOVEL_LINE_HEIGHT] = v }
     suspend fun setNovelLetterSpacing(v: Float) = context.dataStore.edit { it[Keys.NOVEL_LETTER_SPACING] = v }
@@ -318,6 +402,31 @@ class SettingsStore(private val context: Context) {
     suspend fun setTtsApiKey(v: String) = updateActive { it.copy(apiKey = v) }
     val ttsProvider: Flow<String> = activeTtsProfile.map { it.providerId }
     suspend fun setTtsProvider(v: String) = updateActive { it.copy(providerId = v) }
+    val ttsBaseUrl: Flow<String> = activeTtsProfile.map { it.baseUrl }
+    suspend fun setTtsBaseUrl(v: String) = updateActive { it.copy(baseUrl = v) }
+    val ttsModel: Flow<String> = activeTtsProfile.map { it.model }
+    suspend fun setTtsModel(v: String) = updateActive { it.copy(model = v) }
+    val ttsProtocol: Flow<String> = activeTtsProfile.map { it.protocol }
+    suspend fun setTtsProtocol(v: String) = updateActive { it.copy(protocol = v) }
+    val ttsAuthMode: Flow<String> = activeTtsProfile.map { it.authMode }
+    suspend fun setTtsAuthMode(v: String) = updateActive { it.copy(authMode = v) }
+
+    /** 切换预设：清掉上一家的地址/模型覆盖，并补上这一家的默认音色，避免跨服务串参数。 */
+    suspend fun applyTtsPreset(id: String) {
+        val preset = com.yg.comic.tts.NetworkTtsRegistry.preset(id)
+        updateActive {
+            it.copy(
+                providerId = id,
+                baseUrl = "",
+                model = "",
+                protocol = "",
+                authMode = preset.authMode,
+                voice = preset.defaultVoice.ifBlank { preset.voices.firstOrNull()?.id ?: it.voice },
+                style = "",
+                format = preset.defaultFormat,
+            )
+        }
+    }
     val ttsVoice: Flow<String> = activeTtsProfile.map { it.voice }
     suspend fun setTtsVoice(v: String) = updateActive { it.copy(voice = v) }
     val ttsStyle: Flow<String> = activeTtsProfile.map { it.style }

@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">YG漫画</string>
+    <string name="aloud_channel">朗读播放</string>
+    <string name="aloud_channel_description">听书的播放控制</string>
+    <string name="aloud_playing">正在朗读</string>
+    <string name="aloud_paused">已暂停</string>
+    <string name="aloud_pause">暂停</string>
+    <string name="aloud_resume">继续</string>
+    <string name="aloud_stop">停止听书</string>
+    <string name="aloud_retry">重试网络朗读</string>
+    <string name="aloud_retry_short">重试</string>
+    <string name="aloud_use_system">用系统音色</string>
+    <string name="aloud_interrupted">网络朗读中断</string>
+    <string name="aloud_background_unavailable">后台播放服务没能启动，锁屏后可能会中断</string>
 </resources>

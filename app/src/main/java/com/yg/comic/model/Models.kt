@@ -149,6 +149,10 @@ data class NovelSettings(
     val background: Long = 0xFF2B2B2BL,  // 默认深色底
     val textColor: Long = 0xFFCFC8BCL,   // 默认浅色字
     val animation: PageAnimation = PageAnimation.SLIDE,
+    // 背景图：为空表示只用纯色底。填充模式固定「铺满裁切」，靠遮罩保证文字可读。
+    val bgImage: String = "",
+    val bgImageAlpha: Float = 0.35f,   // 背景图上的底色遮罩强度：越大字越清楚、图越淡
+    val bgImageBlur: Float = 10f,      // 背景图模糊半径 dp（API 31 以下忽略）
 )
 
 data class SourceFolder(val id: Long = 0, val uri: String, val displayName: String)

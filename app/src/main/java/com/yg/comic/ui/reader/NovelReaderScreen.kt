@@ -10,6 +10,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
@@ -17,6 +19,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
@@ -86,6 +89,7 @@ import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import com.yg.comic.ui.components.DialogActions
+import com.yg.comic.ui.components.LargeTitle
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.viewinterop.AndroidView
 import android.widget.TextView
@@ -214,12 +218,22 @@ private fun NovelReaderContent(
     val tocDisplayOrder by vm.tocDisplayOrder.collectAsState()
     // 每章是否「卷标题」（平行于 chapters 的下标）：卷只当分组标题，不是可读章、不占落点。
     val chapterVolumes by vm.chapterVolumes.collectAsState()
+    // 每章所属卷名（从标题解析）：目录按卷分组折叠，默认只展开当前卷
+    val chapterVolumeNames by vm.chapterVolumeNames.collectAsState()
     // 章节显示用：原始章号 → 用户看到的「第几章」（卷不算号），以及可读章总数。
+    // 章号优先取标题里作者写的「第N章」（认中文数字），认不出才退回顺序计数：
+    // 源站目录常有空号/重号，《仙逆》第七十三章排在第 62 条、按条数会显示成"第62章"，看着就像位置错了。
     val chapterNoInfo = remember(chapters, chapterVolumes) {
         var n = 0
         val numbers = ArrayList<Int>(chapters.size)
         for (i in chapters.indices) {
-            if (chapterVolumes.getOrNull(i) == true) numbers.add(0) else { n += 1; numbers.add(n) }
+            if (chapterVolumes.getOrNull(i) == true) {
+                numbers.add(0)
+            } else {
+                n += 1
+                val parsed = com.yg.comic.source.SourceRepository.tocChapterNumber(chapters[i].title)
+                numbers.add(if (parsed != null && parsed > 0) parsed else n)
+            }
         }
         numbers to n
     }
@@ -231,8 +245,28 @@ private fun NovelReaderContent(
     // 朗读逐字高亮：TTS 播放状态与当前朗读到的字符区间
     val aloudPos by vm.aloudPos.collectAsState()
     val aloudPlaying by vm.aloudPlaying.collectAsState()
+    val aloudPaused by vm.aloudPaused.collectAsState()
+    val aloudVoice by vm.aloudVoice.collectAsState()
+    val aloudInterruptedLabel = androidx.compose.ui.res.stringResource(com.yg.comic.R.string.aloud_interrupted)
+    val aloudProblem = aloudVoice.problem
+    var dismissedAloudProblem by remember(aloudVoice) { mutableStateOf(false) }
 
     var chromeVisible by remember { mutableStateOf(false) }
+    var showAloudSheet by remember { mutableStateOf(false) }
+    var aloudTimerMinutes by remember { mutableIntStateOf(0) }
+    val ttsRateNow by store.ttsRate.collectAsState(initial = 1.0f)
+
+    // 定时关闭：到点直接暂停（保留进度，能随时继续）
+    LaunchedEffect(aloudTimerMinutes, aloudPlaying) {
+        val minutes = aloudTimerMinutes
+        if (minutes > 0 && aloudPlaying && !aloudPaused) {
+            kotlinx.coroutines.delay(minutes * 60_000L)
+            if (aloudTimerMinutes == minutes) {
+                vm.pauseAloud()
+                aloudTimerMinutes = 0
+            }
+        }
+    }
     var showSettings by remember { mutableStateOf(false) }
     var showChapters by remember { mutableStateOf(false) }
     var showSources by remember { mutableStateOf(false) }
@@ -307,7 +341,7 @@ private fun NovelReaderContent(
         - with(density) { footerHeightDp.dp.toPx() }
         - bottomSafePx
         - with(density) { 8.dp.toPx() }
-        - with(density) { ns.verticalMargin.dp.toPx() * 2 })
+        - with(density) { ns.verticalMargin.dp.toPx() })
         .coerceAtLeast(240f)
     val usableHeightPx = if (measuredContentHeightPx > 0f) measuredContentHeightPx else estimatedHeightPx
     // 正文排版宽度：先把「屏宽 - 两倍边距」按整数个字符宽向下取整。
@@ -394,6 +428,9 @@ private fun NovelReaderContent(
             else vm.snapReadable(savedProgress?.pageIndex?.coerceIn(0, (chapterCount - 1).coerceAtLeast(0)) ?: 0, chapterStep)
         )
     }
+    LaunchedEffect(vm, currentChapterIndex) {
+        vm.onAloudChapterChanged(currentChapterIndex)
+    }
     // 当前章分页（仅这一章，秒出）
     val pages: List<NovelPage> = remember(rawText, chapters, currentChapterIndex, layoutSpec, measureBlock) {
         if (!settingsLoaded || rawText.isBlank() || chapters.isEmpty()) emptyList()
@@ -422,29 +459,40 @@ private fun NovelReaderContent(
         return
     }
 
-    // 初始页：恢复进度时若同章则按「章内首字符偏移」反查所在页（对齐 legado durChapterPos，
-    // 字号/行距/换屏改变页数后仍定位到同一处文本），否则第0页。
-    // 换源(epoch 变化)后不从旧 savedProgress 恢复页码，直接从第0页开始看新源这一章。
-    val initialPage = remember(currentChapterIndex, pages, sourceSwitch, savedProgress?.pageIndex, savedProgress?.chapterOffset) {
-        val sp = savedProgress
-        if (sourceSwitch == 0 && sp != null && sp.pageIndex == currentChapterIndex && sp.chapterOffset > 0) {
-            var p = 0
+    // 换源后的预定位结果（不落库）与保存挂起状态
+    val switchRestore by vm.switchRestore.collectAsState()
+    val switchSaveHold by vm.switchSaveHold.collectAsState()
+    // 定位到哪个字符位置：普通重开读 DB 进度；换源后读 VM 的预定位（旧偏移换算到新源这一章）
+    val restoreOffset: Int? = remember(sourceSwitch, savedProgress?.pageIndex, savedProgress?.chapterOffset, switchRestore, currentChapterIndex) {
+        if (sourceSwitch > 0) {
+            switchRestore?.takeIf { it.toChapter == currentChapterIndex && !it.uncertain && it.toOffset > 0 }?.toOffset
+        } else {
+            savedProgress?.takeIf { it.pageIndex == currentChapterIndex }?.chapterOffset?.takeIf { it > 0 }
+        }
+    }
+
+    // 初始页：按「章内首字符偏移」反查所在页（对齐 legado durChapterPos，
+    // 字号/行距/换屏改变页数后仍定位到同一处文本），没有目标偏移则第0页。
+    val initialPage = remember(currentChapterIndex, pages, restoreOffset) {
+        var p = 0
+        val off = restoreOffset
+        if (off != null && off > 0) {
             for (i in pages.indices) {
-                if (pages[i].startOffset <= sp.chapterOffset) p = i else break
+                if (pages[i].startOffset <= off) p = i else break
             }
             // 边界兜底：保存的偏移比第一页起始偏移还小（正文前置标题/空行被重排、或偏移落在章首之前）时，
             // 上面的循环会一页都没匹配上、直接回第 0 页，看起来就是"回到章首"。
             // 这种情况改为取"最接近的一页"，也就是第一个 startOffset >= 目标偏移的页。
-            if (p == 0 && pages.isNotEmpty() && pages[0].startOffset > sp.chapterOffset) {
-                p = pages.indexOfFirst { it.startOffset >= sp.chapterOffset }.coerceAtLeast(0)
+            if (p == 0 && pages.isNotEmpty() && pages[0].startOffset > off) {
+                p = pages.indexOfFirst { it.startOffset >= off }.coerceAtLeast(0)
             }
             android.util.Log.i(
                 "YGProgress",
-                "initPage ch=$currentChapterIndex off=${sp.chapterOffset} pages=${pages.size} " +
+                "initPage ch=$currentChapterIndex off=$off pages=${pages.size} " +
                     "first=${pages.firstOrNull()?.startOffset} last=${pages.lastOrNull()?.startOffset} -> $p",
             )
-            p
-        } else 0
+        }
+        p
     }
     // 滚动模式的段落块数量（标题段 + 正文段）。用于把「页号」与「段落索引」互相换算，
     // 保证翻页/滚动两种模式共用同一份进度语义（都存「章内页号」），跨模式恢复不会串位。
@@ -499,12 +547,11 @@ private fun NovelReaderContent(
     // 章内进度一次性恢复：pagerState/listState 的 remember key 不含 initialPage，
     // 进度异步晚到使 initialPage 变化时 pager 不会重建、停在第0页（用户症状"每次进去都是第一个页"）。
     // 这里在「进度 + 目录 + 分页」都就绪后主动定位一次；restoreKey 守门，避免用户后续翻页被反复拉回。
-    val restoreKey = Triple(savedProgress?.pageIndex, savedProgress?.chapterOffset, sourceSwitch)
-    var progressRestored by remember(vm) { mutableStateOf(false) }
+    val restoreKey = listOf(restoreOffset, switchRestore?.token, switchRestore?.toChapter, pages.size)
+    var progressRestored by remember(vm, switchRestore?.token) { mutableStateOf(false) }
     LaunchedEffect(restoreKey, pages, displayPages.size) {
         if (progressRestored) return@LaunchedEffect
-        val sp = savedProgress
-        if (sp == null || sourceSwitch > 0 || pages.isEmpty() || currentChapterIndex != sp.pageIndex) return@LaunchedEffect
+        if (pages.isEmpty() || restoreOffset == null) return@LaunchedEffect
         val target = initialPage
         android.util.Log.i("YGProgress", "restore ch=$currentChapterIndex target=$target cur=${pagerState.currentPage} restored=$progressRestored")
         if (target > 0 && pagerState.currentPage != target) {
@@ -518,19 +565,41 @@ private fun NovelReaderContent(
 
     // ===== 朗读（系统 TTS）=====
     // 从整章所有页里取朗读片段（每段=一个段落 block，文本和渲染同源，高亮才对得上）
+    //
+    // 按「页 + 页内片段」切段，而不是一整段一个任务：
+    // 长段落横跨两页时，原来整段只算一个朗读任务，念到页底也不会翻页（一直念完才动），
+    // 拆成每页一段后，正好念完这一页就进下一段，跟着翻页。
     fun chapterAloudSegments(): List<NovelReaderViewModel.AloudSegment> {
         val segs = ArrayList<NovelReaderViewModel.AloudSegment>()
-        val seen = HashSet<Int>()
+        val seen = HashSet<String>()
         for (p in pages) {
             val rp = p.readerPage ?: continue
             for (frag in rp.fragments) {
                 val block = frag.block
-                if (!seen.add(block.start)) continue
-                val shown = block.charBoxes.sortedBy { it.charIndex }.joinToString("") { it.charData }
-                if (shown.isNotBlank()) segs.add(NovelReaderViewModel.AloudSegment(block.start, shown))
+                val raw = frag.text
+                // 片段开头可能是缩进的全角空格，去掉它并把偏移补回去，高亮才不会偏几个字
+                val lead = raw.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
+                val text = raw.trim()
+                if (text.isBlank()) continue
+                // 关键：charBoxes 的 charIndex 是「显示文本 shown」的下标，而 shown 由 novelDisplay 给正文段
+                // 补了两个全角空格的首行缩进。这里必须把这两个字符也算进起点，否则高亮整体提前两格
+                // （用户看到的「前面多两格、后面少两格」）。
+                val indentPad = if (block.indent && !block.text.startsWith("\u3000\u3000")) 2 else 0
+                val charStart = frag.start - block.start + lead + indentPad
+                if (!seen.add("${block.start}@$charStart")) continue
+                segs.add(NovelReaderViewModel.AloudSegment(block.start, text, charStart))
             }
         }
         return segs
+    }
+
+    /**
+     * 「从当前这一屏念」的起点：找到第一个落在当前页起始偏移之后的朗读段。
+     * 之前一律从第 0 段开始，所以点播放会跳回章头；现在从用户正在看的位置接着念。
+     */
+    fun chapterAloudStart(segs: List<NovelReaderViewModel.AloudSegment>, pageStart: Int): Int {
+        val idx = segs.indexOfFirst { it.blockStart + it.charStart >= pageStart }
+        return if (idx < 0) 0 else idx
     }
 
     var spokenChapter by remember(vm) { mutableIntStateOf(-1) }
@@ -548,7 +617,7 @@ private fun NovelReaderContent(
             return@LaunchedEffect
         }
         spokenChapter = currentChapterIndex
-        vm.startAloud(segs)
+        vm.startAloud(segs, chapter = currentChapterIndex)
     }
 
     // 念完当前章的最后一拍 → 自动进入下一章继续念；全书念完就停
@@ -563,19 +632,20 @@ private fun NovelReaderContent(
         }
     }
 
-    // 跟着朗读高亮自动翻页（只翻到当前页所在的章内页，不越过章边界）
-    LaunchedEffect(aloudPos?.blockStart) {
-        val bs = aloudPos?.blockStart ?: return@LaunchedEffect
+    // 跟着朗读高亮自动翻页：段已按页拆开，每念完一页的片段就会换段，这里按段在章内的绝对位置找页。
+    LaunchedEffect(aloudPos?.blockStart, aloudPos?.charStart) {
+        val ap = aloudPos ?: return@LaunchedEffect
+        val absPos = ap.blockStart + ap.charStart
         var target = -1
         for (i in pages.indices) {
             val rp = pages[i].readerPage ?: continue
-            if (rp.fragments.any { it.block.start == bs }) {
+            if (rp.fragments.any { absPos >= it.start && absPos < it.end }) {
                 target = i
                 break
             }
         }
         if (target >= 0 && target != pagerState.currentPage) {
-            runCatching { pagerState.scrollToPage(target) }
+            runCatching { pagerState.animateScrollToPage(target) }
         }
     }
 
@@ -621,10 +691,40 @@ private fun NovelReaderContent(
             }
         }
     }
+    // 滚动模式「滑到顶部接上一章」：用于切到上一章后把列表落到其底部，视觉连续。
+    var pendingPrevBottom by remember(vm) { mutableStateOf(false) }
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }.collect { (scrolling, para) ->
-            if (scrolling) userDragging = true
-            else if (userDragging) { userDragging = false; saveHere(paraToPage(para)) }
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        }.collect { (scrolling, para, offset) ->
+            if (scrolling) { userDragging = true }
+            else if (userDragging) {
+                userDragging = false
+                // 已滑到本章最顶部（第一个段落、且已顶到最上沿）→ 还有上一章就切过去，
+                // 切完由下面的 effect 把新章落到末尾；否则只是正常停在章首，不动作。
+                val atVeryTop = para == 0 && offset == 0
+                val prevIdx = if (atVeryTop) vm.nextReadableChapter(currentChapterIndex, -chapterStep) else -1
+                if (atVeryTop && prevIdx >= 0) {
+                    pendingPrevBottom = true
+                    currentChapterIndex = prevIdx
+                } else {
+                    saveHere(paraToPage(para))
+                }
+            }
+        }
+    }
+    // 切到上一章后：等新章段落就绪，把列表滚动到末尾，这样用户是"从上一章结尾往回看"，接着往上读。
+    LaunchedEffect(currentChapterIndex, scrollCount, pendingPrevBottom) {
+        if (pendingPrevBottom && scrollCount > 0 && !paged) {
+            runCatching {
+                listState.scrollToItem(scrollCount - 1)
+                listState.scrollToItem(scrollCount - 1, Int.MAX_VALUE)
+            }
+            pendingPrevBottom = false
         }
     }
 
@@ -713,10 +813,24 @@ private fun NovelReaderContent(
 
     Box(
         Modifier.fillMaxSize()
+            .background(Color(ns.background))
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { chromeVisible = !chromeVisible })
             },
     ) {
+        // 背景图铺在正文之下：图上再盖一层「底色遮罩」，保证文字始终可读。
+        if (ns.bgImage.isNotBlank()) {
+            coil3.compose.AsyncImage(
+                model = ns.bgImage,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().blur(ns.bgImageBlur.dp),
+            )
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color(ns.background).copy(alpha = ns.bgImageAlpha.coerceIn(0f, 1f))),
+            )
+        }
         if (paged) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { pagerIdx ->
                 val page = displayPages[pagerIdx]
@@ -763,10 +877,12 @@ private fun NovelReaderContent(
                     aloudPos = aloudPos,
                     modifier = Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.displayCutout) // 仅避让摄像头挖孔
-                        // 上下边距（可调）：页顶与页底对称留白，正文不贴屏幕顶。
-                        // 分页高度预算已同步扣除 2*verticalMargin（estimatedHeightPx），二者一致。
-                        .padding(vertical = ns.verticalMargin.dp)
-                        // 底部再避让版底信息条+手势安全区。
+                        // 顶部边距（可调）：页顶留白，正文不贴屏幕顶。
+                        // 底部不再额外留 verticalMargin —— 底部那条信息栏+手势安全区本身就是页底留白，
+                        // 之前两者叠加导致正文上方页顶留 16dp、页底却空出 16+信息栏+间隙+手势 一整条约 74dp
+                        // 的大白带（用户报的「下方总是留白」）。现只留顶部 margin，页底由信息栏区承担。
+                        .padding(top = ns.verticalMargin.dp)
+                        // 底部避让版底信息条 + 它与正文之间的 8dp 间隙 + 手势安全区。
                         .padding(bottom = (footerHeightDp + 8f).dp + with(density) { bottomSafePx.toDp() })
                         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
                 )
@@ -797,11 +913,37 @@ private fun NovelReaderContent(
                 color = textColor.copy(alpha = 0.5f),
                 sideMarginDp = ns.sideMargin,
                 heightDp = footerHeightDp,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                // 贴着正文预留区抬到手势安全区之上（bottomSafePx），
+                // 原来贴屏幕最底导致「正文下方 28dp 死白 + 信息栏在最底」中间空一大条。
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = with(density) { bottomSafePx.toDp() }),
             )
         }
 
-        // 顶部控制栏：黑条背景延伸到屏幕顶（edge-to-edge），只让图标文字避开状态栏和摄像头挖孔。
+        // 换源后正文校验没过：位置可能不准，且自动保存已挂起（旧进度没被覆盖）。
+        // 点这条提示表示"就按新源这个位置继续"，之后才恢复落库。
+        if (switchSaveHold) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = (footerHeightDp + 18f).dp)
+                    .background(Color(0xCC2A2A2A), RoundedCornerShape(12.dp))
+                    .clickable { vm.acceptSwitchPosition() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    "换源后位置可能不准 · 点此按新源继续",
+                    color = textColor,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        // 顶部控制栏：悬浮胶囊，配色跟随当前页面底色（浅页更深、深页略浅）。
+        val chromeTint = remember(ns.background) {
+            readerChromeTintFor(Color(ns.background))
+        }
         AnimatedVisibility(
             chromeVisible,
             modifier = Modifier.align(Alignment.TopCenter),
@@ -810,50 +952,31 @@ private fun NovelReaderContent(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color(0xCC000000))
-                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)),
+                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-            SmallTopAppBar(
-                title = title, color = Color.Transparent, titleColor = Color.White, defaultWindowInsetsPadding = false,
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
-                    }
-                },
+            ReaderTopChrome(
+                tint = chromeTint,
+                title = title,
+                onBack = onBack,
                 actions = {
-                    IconButton(onClick = {
-                        if (aloudPlaying) {
-                            vm.stopAloud()
-                        } else {
-                            // 整章朗读：一次把所有页的段落都排进队列，念完自动翻页/翻章
-                            val segs = chapterAloudSegments()
-                            if (segs.isNotEmpty()) {
-                                spokenChapter = currentChapterIndex
-                                vm.startAloud(segs)
-                            }
-                        }
-                    }) {
-                        Icon(
-                            if (aloudPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                            contentDescription = if (aloudPlaying) "停止朗读" else "朗读",
-                            tint = Color.White,
-                        )
-                    }
                     IconButton(onClick = {
                         // 书内搜索：进入时若已有词则保持，聚焦由弹窗内 TextField 处理
                         showBookSearch = true
-                    }) {
-                        Icon(Icons.Filled.Search, contentDescription = "书内搜索", tint = Color.White)
+                    }, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Filled.Search, contentDescription = "书内搜索", tint = chromeTint.content)
                     }
-                    IconButton(onClick = { vm.searchSwitchSources(); showSwitchSheet = true }) {
-                        Icon(Icons.Filled.SwapHoriz, contentDescription = "换源", tint = Color.White)
+                    IconButton(onClick = { vm.searchSwitchSources(); showSwitchSheet = true },
+                        modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Filled.SwapHoriz, contentDescription = "换源", tint = chromeTint.content)
                     }
                 },
             )
             }
         }
 
-        // 底部控制栏：miuix 悬浮胶囊底栏，只避让手势小白条，不再用整块黑条压到屏幕底。
+        // 底部控制栏：横向胶囊（翻章 + 章·页 + 细进度线），下面跟一排圆形小按钮。
+        // 材质/边框/投影随页面底色变化，与顶部胶囊同一套语言。
         AnimatedVisibility(
             chromeVisible,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -862,68 +985,111 @@ private fun NovelReaderContent(
             Column(
                 Modifier.fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                FloatingToolbar(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xE6000000),
-                    shadowElevation = 8.dp,
-                    showDivider = false,
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                Text(
-                    "第${chapterNoInfo.first.getOrNull(currentChapterIndex) ?: (currentChapterIndex + 1)}/${chapterNoInfo.second.coerceAtLeast(1)}章" +
-                        " · $curChapterTitle · ${currentSafe + 1}/${pages.size}",
-                    color = Color.White,
-                    fontSize = MiuixTheme.textStyles.footnote1.fontSize, maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                // 进度条单独一行，左右各留 8dp 不顶胶囊边
-                Slider(
-                    value = (currentSafe + 1).toFloat(),
-                    onValueChange = { jumpTo(it.toInt() - 1) },
-                    valueRange = 0f..(pages.size.toFloat().coerceAtLeast(1f)),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                )
-                // 按钮单独一行居中、图标白色清晰、无圆底发闷
+                ReaderChromeCapsule(tint = chromeTint) {
+                    IconButton(
+                        onClick = {
+                            val target = (currentChapterIndex - 1).coerceAtLeast(0)
+                            if (target != currentChapterIndex) {
+                                currentChapterIndex = target
+                                saveHere(0)
+                            }
+                        },
+                        enabled = currentChapterIndex > 0,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(Icons.Filled.ChevronLeft, contentDescription = "上一章",
+                            tint = chromeTint.content.copy(alpha = if (currentChapterIndex > 0) 1f else 0.35f))
+                    }
+                    ReaderCapsuleCenter(
+                        label = "第${chapterNoInfo.first.getOrNull(currentChapterIndex) ?: (currentChapterIndex + 1)}/${chapterNoInfo.second.coerceAtLeast(1)}章" +
+                            " · ${currentSafe + 1}/${pages.size}",
+                        fraction = if (pages.isEmpty()) 0f else (currentSafe + 1f) / pages.size,
+                        tint = chromeTint,
+                        modifier = Modifier.weight(1f),
+                        onScrub = { r ->
+                            val total = pages.size
+                            if (total > 0) jumpTo(((r * total).toInt()).coerceIn(0, total - 1))
+                        },
+                    )
+                    IconButton(
+                        onClick = {
+                            val target = (currentChapterIndex + 1).coerceAtMost(chapterCount - 1)
+                            if (target != currentChapterIndex) {
+                                currentChapterIndex = target
+                                saveHere(0)
+                            }
+                        },
+                        enabled = currentChapterIndex < chapterCount - 1,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(Icons.Filled.ChevronRight, contentDescription = "下一章",
+                            tint = chromeTint.content.copy(alpha = if (currentChapterIndex < chapterCount - 1) 1f else 0.35f))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { flipPage(-1) }, enabled = currentSafe > 0) {
-                        Icon(Icons.Filled.ChevronLeft, contentDescription = "上一页", tint = Color.White)
+                    ReaderChromeCircle(chromeTint, { showChapters = true }, "章节") {
+                        Icon(Icons.Filled.List, contentDescription = "章节", tint = chromeTint.content)
                     }
-                    IconButton(onClick = { flipPage(1) }, enabled = currentSafe < pages.size - 1) {
-                        Icon(Icons.Filled.ChevronRight, contentDescription = "下一页", tint = Color.White)
+                    ReaderChromeCircle(chromeTint, { showBookmarks = true }, "书签") {
+                        Icon(Icons.Filled.Bookmark, contentDescription = "书签", tint = chromeTint.content)
                     }
                     if (origins.size > 1) {
-                        IconButton(onClick = { showSources = true }) {
-                            Icon(Icons.Filled.SwapHoriz, contentDescription = "换源（${origins.size}）", tint = Color.White)
+                        ReaderChromeCircle(chromeTint, { showSources = true }, "换源") {
+                            Icon(Icons.Filled.SwapHoriz, contentDescription = "换源（${origins.size}）", tint = chromeTint.content)
                         }
                     }
-                    IconButton(onClick = { showBookmarks = true }) {
-                        Icon(Icons.Filled.Bookmark, contentDescription = "书签", tint = Color.White)
+                    // 朗读独立按钮：耳机图标，点一下整章开念，再点停止
+                    ReaderChromeCircle(chromeTint, {
+                        if (aloudPlaying) {
+                            // 朗读中：按一下暂停/继续（停止交给浮条和通知栏）
+                            if (aloudPaused) vm.resumeAloud() else vm.pauseAloud()
+                        } else {
+                            // 从当前屏开头念；念完自动翻页/续章
+                            val segs = chapterAloudSegments()
+                            if (segs.isNotEmpty()) {
+                                spokenChapter = currentChapterIndex
+                                vm.startAloud(
+                                    segs,
+                                    from = chapterAloudStart(segs, pages.getOrNull(currentSafe)?.startOffset ?: 0),
+                                    chapter = currentChapterIndex,
+                                )
+                            }
+                        }
+                    }, if (aloudPlaying) "暂停朗读" else "朗读") {
+                        Icon(
+                            when {
+                                !aloudPlaying -> Icons.Filled.Headset
+                                aloudPaused -> Icons.Filled.PlayArrow
+                                else -> Icons.Filled.Pause
+                            },
+                            contentDescription = if (aloudPlaying) "暂停朗读" else "朗读",
+                            tint = chromeTint.content,
+                        )
                     }
-                    IconButton(onClick = { showChapters = true }) {
-                        Icon(Icons.Filled.List, contentDescription = "章节", tint = Color.White)
-                    }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Filled.Tune, contentDescription = "阅读设置", tint = Color.White)
-                    }
-                }
+                    // 设置独立按钮：进入独立的小说阅读设置页
+                    ReaderChromeCircle(chromeTint, { showSettings = true }, "设置") {
+                        Icon(Icons.Filled.Tune, contentDescription = "设置", tint = chromeTint.content)
                     }
                 }
             }
         }
 
-        // 朗读悬浮迷你条：仅朗读中显示，复用现有朗读控制，不新造播放体系。
+        // 朗读迷你条：跟着底部控制栏一起下沉；点一下展开播放面板（暂停/倍速/定时）
+        val barBottom by androidx.compose.animation.core.animateDpAsState(
+            if (chromeVisible) 152.dp else 28.dp,
+            label = "aloudBarBottom",
+        )
         AnimatedVisibility(
             aloudPlaying,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 152.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barBottom),
             enter = fadeIn(), exit = fadeOut(),
         ) {
             FloatingToolbar(
@@ -931,25 +1097,83 @@ private fun NovelReaderContent(
                 shadowElevation = 8.dp,
                 showDivider = false,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clickable {
+                            if (aloudProblem != null) dismissedAloudProblem = false else showAloudSheet = true
+                        }
+                        .padding(start = 14.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                ) {
+                    Icon(
+                        if (aloudPaused) Icons.Filled.PlayArrow else Icons.Filled.Headset,
+                        contentDescription = null,
+                        tint = Color(0xFF7BD4FF),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        "正在朗读 · $curChapterTitle",
+                        if (aloudProblem != null) aloudInterruptedLabel else "正在朗读 · $curChapterTitle",
                         color = Color.White, fontSize = MiuixTheme.textStyles.footnote1.fontSize,
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 200.dp).padding(horizontal = 8.dp),
+                        modifier = Modifier.widthIn(max = 168.dp),
                     )
-                    IconButton(onClick = { vm.stopAloud() }) {
+                    if (aloudPaused) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("已暂停", color = Color(0xFFFFC46B), fontSize = MiuixTheme.textStyles.footnote2.fontSize)
+                    } else if (aloudTimerMinutes > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("${aloudTimerMinutes}分后停", color = Color(0xFFFFC46B), fontSize = MiuixTheme.textStyles.footnote2.fontSize)
+                    }
+                    IconButton(onClick = { if (aloudPaused) vm.resumeAloud() else vm.pauseAloud() }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            if (aloudPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                            contentDescription = if (aloudPaused) "继续朗读" else "暂停朗读", tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = { vm.stopAloud() }, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Filled.Stop, contentDescription = "停止朗读", tint = Color.White)
                     }
                 }
             }
         }
 
-        NovelSettingsSheet(show = showSettings, ns = ns, store = store, pageCapacity = pageCapacity, totalPages = pages.size,
+        if (aloudProblem != null && !dismissedAloudProblem) {
+            OverlayDialog(
+                show = true,
+                title = aloudInterruptedLabel,
+                summary = aloudProblem,
+                onDismissRequest = { dismissedAloudProblem = true },
+            ) {
+                DialogActions(
+                    cancelText = androidx.compose.ui.res.stringResource(com.yg.comic.R.string.aloud_use_system),
+                    confirmText = androidx.compose.ui.res.stringResource(com.yg.comic.R.string.aloud_retry_short),
+                    onCancel = vm::useSystemAloudForThisSession,
+                    onConfirm = vm::resumeAloud,
+                )
+            }
+        }
+
+        // 播放面板：定时关闭 / 暂停 / 倍速
+        AloudPlayerSheet(
+            show = showAloudSheet,
+            chapterTitle = curChapterTitle,
+            paused = aloudPaused,
+            rate = ttsRateNow,
+            timerMinutes = aloudTimerMinutes,
+            onDismiss = { showAloudSheet = false },
+            onToggle = { if (aloudPaused) vm.resumeAloud() else vm.pauseAloud() },
+            onStop = { showAloudSheet = false; aloudTimerMinutes = 0; vm.stopAloud() },
+            onRate = { r -> vm.setAloudRate(r); runCatching { scope.launch { store.setTtsRate(r) } } },
+            onTimer = { m -> aloudTimerMinutes = m },
+        )
+
+        NovelSettingsScreen(show = showSettings, ns = ns, store = store, bookId = bookId,
+            pageCapacity = pageCapacity, totalPages = pages.size,
             onOpenTtsSettings = onOpenTtsSettings,
-            onDismiss = { showSettings = false })
+            onBack = { showSettings = false })
         ChapterListSheet(show = showChapters, chapters = chapters, currentChapterIndex = currentChapterIndex,
-            reversed = chapterReversed, volumeFlags = chapterVolumes,
+            reversed = chapterReversed, volumeFlags = chapterVolumes, volumeNames = chapterVolumeNames,
             order = tocDisplayOrder, smartSort = smartTocSort,
             onSmartSortChange = { vm.setSmartTocSort(it) },
             onSelect = { ci ->
@@ -1251,7 +1475,9 @@ private fun ScrollParagraphList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
-                .padding(top = ns.verticalMargin.dp, bottom = (ns.verticalMargin.dp.value + bottomInsetDp).dp),
+                // 顶部留 verticalMargin；底部只留信息栏+间隙+手势安全区（bottomInsetDp），
+                // 不再叠加 verticalMargin，避免页底空出一整条白带。
+                .padding(top = ns.verticalMargin.dp, bottom = bottomInsetDp.dp),
         ) {
             itemsIndexed(blocks) { _, item ->
                 val (raw, isTitle) = item
@@ -1711,89 +1937,273 @@ private fun imageModel(context: android.content.Context, ref: String): Any {
     }
 }
 
+/**
+ * 小说阅读设置（独立页面）：从阅读器底部控制栏的「设置」按钮进入，不再用底部弹层。
+ * 顶部固定「本书独立设置」与本页排版信息，下面按分组切换，一屏只看一组，滚动量比原来折叠式少一半。
+ */
 @Composable
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-private fun NovelSettingsSheet(
+private fun NovelSettingsScreen(
     show: Boolean,
     ns: NovelSettings,
     store: SettingsStore,
+    bookId: Long,
     pageCapacity: Int,
     totalPages: Int,
     onOpenTtsSettings: () -> Unit = {},
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
 ) {
+    if (!show) return
     val scope = rememberCoroutineScope()
-    // 朗读配置改成跳转到独立的朗读设置页；这里只显示当前生效配置名
+    val context = LocalContext.current
+    // 朗读配置在独立的朗读设置页里改；这里只显示当前生效配置名
     val activeTtsProfile by store.activeTtsProfile.collectAsState(com.yg.comic.tts.TtsProfile())
-    OverlayBottomSheet(show = show, title = "小说阅读设置", onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+    val overrides by store.novelOverrides.collectAsState(initial = emptyMap())
+    val hasOverride = overrides.containsKey(bookId)
+
+    // 所有修改都走这里：本书独立时写覆盖表，否则写全局默认。
+    fun apply(newNs: NovelSettings) {
+        scope.launch {
+            if (hasOverride) store.setNovelBookOverride(bookId, newNs)
+            else store.setNovelSettingsAll(newNs)
+        }
+    }
+
+    val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            apply(ns.copy(bgImage = uri.toString()))
+        }
+    }
+
+    val tabs = listOf("外观", "排版", "字体", "翻页", "文本", "朗读")
+    var tab by remember { mutableIntStateOf(0) }
+
+    Scaffold {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            LargeTitle(title = "小说阅读设置", onBack = onBack)
+
             Text(
                 "当前排版 · 每页约 $pageCapacity 字 · 全文 $totalPages 页",
-                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                color = MiuixTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            HorizontalDivider()
-            SegRow("字重", NovelWeight.entries.map { it.label }, NovelWeight.entries.indexOf(ns.fontWeight)) {
-                scope.launch { store.setNovelWeight(NovelWeight.entries[it]) }
-            }
-            SegRow("简繁", ChineseVariant.entries.map { it.label }, ChineseVariant.entries.indexOf(ns.variant)) {
-                scope.launch { store.setNovelVariant(ChineseVariant.entries[it]) }
-            }
-            // 字体网格
-            Text("字体", fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-            androidx.compose.foundation.layout.FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                NovelFont.entries.forEach { f ->
-                    val selected = f == ns.font
-                    Button(
-                        onClick = { scope.launch { store.setNovelFont(f) } },
-                        colors = if (selected) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors(),
-                    ) { Text(f.label) }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            NumSlider("字号", ns.fontSize, 12f..72f, { "${it.toInt()}" }) { scope.launch { store.setNovelFontSize(it) } }
-            NumSlider("字距", ns.letterSpacing, 0f..12f, { String.format("%.1f", it) }) { scope.launch { store.setNovelLetterSpacing(it) } }
-            NumSlider("行距", ns.lineHeightMul, 1.0f..4.0f, { String.format("%.1f", it) }) { scope.launch { store.setNovelLineHeight(it) } }
-            NumSlider("段距", ns.paragraphSpacing, 0f..80f, { "${it.toInt()}" }) { scope.launch { store.setNovelParaSpacing(it) } }
-            NumSlider("左右边距", ns.sideMargin, 0f..80f, { "${it.toInt()}" }) { scope.launch { store.setNovelSideMargin(it) } }
-            NumSlider("上下边距", ns.verticalMargin, 0f..80f, { "${it.toInt()}" }) { scope.launch { store.setNovelVerticalMargin(it) } }
-            Spacer(Modifier.height(8.dp))
-            SegRow("翻页动画", PageAnimation.entries.map { it.label }, PageAnimation.entries.indexOf(ns.animation)) {
-                scope.launch { store.setNovelAnimation(PageAnimation.entries[it]) }
-            }
-            // ===== 朗读：显示当前配置 + 跳转到独立朗读设置页 =====
-            Text("朗读", fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-            Text("当前配置：${activeTtsProfile.name}",
-                fontSize = MiuixTheme.textStyles.body2.fontSize,
+                style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-            TextButton(text = "前往朗读设置", onClick = onOpenTtsSettings, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-            Spacer(Modifier.height(8.dp))
-            Text("文字颜色和背景", fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            val currentTheme = NovelThemes.match(ns.textColor, ns.background)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                NovelThemes.PRESETS.forEach { theme ->
-                    val selected = theme.id == currentTheme
-                    Box(
-                        Modifier.weight(1f).padding(4.dp).height(40.dp)
-                            .background(Color(theme.background), RoundedCornerShape(20.dp))
-                            .pointerInput(theme.id) {
-                                detectTapGestures(onTap = { scope.launch { store.setNovelTheme(theme.background, theme.textColor) } })
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 8.dp),
+            )
+
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                BasicComponent(
+                    title = "本书独立设置",
+                    summary = if (hasOverride) "只改这本书，不跟随全局默认" else "跟随全局默认，改动会应用到所有书",
+                    endActions = {
+                        Switch(checked = hasOverride, onCheckedChange = { on ->
+                            scope.launch {
+                                if (on) store.setNovelBookOverride(bookId, ns)
+                                else store.setNovelBookOverride(bookId, null)
+                            }
+                        })
+                    },
+                )
+            }
+
+            TabRow(
+                tabs = tabs,
+                selectedTabIndex = tab,
+                onTabSelected = { tab = it },
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+            )
+
+            when (tab) {
+                // ===== 外观 =====
+                0 -> Column {
+                    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Column {
+                            Text(
+                                "背景预设",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 6.dp),
+                            )
+                            val currentTheme = NovelThemes.match(ns.textColor, ns.background)
+                            androidx.compose.foundation.layout.FlowRow(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                NovelThemes.PRESETS.forEach { theme ->
+                                    val selected = theme.id == currentTheme
+                                    Box(
+                                        Modifier
+                                            .size(64.dp, 44.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .then(
+                                                if (selected) Modifier.border(
+                                                    2.dp, MiuixTheme.colorScheme.primary, RoundedCornerShape(14.dp),
+                                                ) else Modifier.border(
+                                                    1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                                    RoundedCornerShape(14.dp),
+                                                )
+                                            )
+                                            .background(Color(theme.background))
+                                            .clickable {
+                                                apply(ns.copy(background = theme.background, textColor = theme.textColor))
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(theme.name, color = Color(theme.textColor), fontSize = 11.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Column {
+                            HexColorRow("自定义底色", ns.background) { apply(ns.copy(background = it)) }
+                            HexColorRow("自定义文字色", ns.textColor) { apply(ns.copy(textColor = it)) }
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(onClick = {
+                                    pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
+                                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }) {
+                                    Text(if (ns.bgImage.isBlank()) "选择背景图" else "更换背景图")
+                                }
+                                if (ns.bgImage.isNotBlank()) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Button(onClick = { apply(ns.copy(bgImage = "")) }) { Text("清除") }
+                                }
+                            }
+                            if (ns.bgImage.isNotBlank()) {
+                                NumSlider("图片模糊", ns.bgImageBlur, 0f..40f, { "${it.toInt()}" }) {
+                                    apply(ns.copy(bgImageBlur = it))
+                                }
+                                NumSlider("底色遮罩", ns.bgImageAlpha * 100f, 0f..100f, { "${it.toInt()}%" }) {
+                                    apply(ns.copy(bgImageAlpha = (it / 100f).coerceIn(0f, 1f)))
+                                }
+                                Text(
+                                    "遮罩越重字越清楚、图越淡；0% 是原图直铺。",
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ===== 排版 =====
+                1 -> Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Column {
+                        NumSlider("字号", ns.fontSize, 12f..72f, { "${it.toInt()}" }) { apply(ns.copy(fontSize = it)) }
+                        NumSlider("行距", ns.lineHeightMul, 1.0f..4.0f, { String.format("%.1f", it) }) { apply(ns.copy(lineHeightMul = it)) }
+                        NumSlider("字距", ns.letterSpacing, 0f..12f, { String.format("%.1f", it) }) { apply(ns.copy(letterSpacing = it)) }
+                        NumSlider("段距", ns.paragraphSpacing, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(paragraphSpacing = it)) }
+                        NumSlider("左右边距", ns.sideMargin, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(sideMargin = it)) }
+                        NumSlider("上下边距", ns.verticalMargin, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(verticalMargin = it)) }
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        SwitchRow("首行缩进", ns.indentFirstLine) { apply(ns.copy(indentFirstLine = it)) }
+                        SwitchRow("自动分段", ns.autoParagraph) { apply(ns.copy(autoParagraph = it)) }
+                    }
+                }
+
+                // ===== 字体 =====
+                2 -> Column {
+                    TabRow(
+                        tabs = NovelWeight.entries.map { it.label },
+                        selectedTabIndex = NovelWeight.entries.indexOf(ns.fontWeight).coerceAtLeast(0),
+                        onTabSelected = { apply(ns.copy(fontWeight = NovelWeight.entries[it])) },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TabRow(
+                        tabs = NovelFont.entries.map { it.label },
+                        selectedTabIndex = NovelFont.entries.indexOf(ns.font).coerceAtLeast(0),
+                        onTabSelected = { apply(ns.copy(font = NovelFont.entries[it])) },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
+                }
+
+                // ===== 翻页 =====
+                3 -> TabRow(
+                    tabs = PageAnimation.entries.map { it.label },
+                    selectedTabIndex = PageAnimation.entries.indexOf(ns.animation).coerceAtLeast(0),
+                    onTabSelected = { apply(ns.copy(animation = PageAnimation.entries[it])) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                )
+
+                // ===== 文本 =====
+                4 -> TabRow(
+                    tabs = ChineseVariant.entries.map { it.label },
+                    selectedTabIndex = ChineseVariant.entries.indexOf(ns.variant).coerceAtLeast(0),
+                    onTabSelected = { apply(ns.copy(variant = ChineseVariant.entries[it])) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                )
+
+                // ===== 朗读 =====
+                else -> Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Column {
+                        BasicComponent(
+                            title = "当前朗读配置",
+                            summary = activeTtsProfile.name,
+                        )
+                        HorizontalDivider(Modifier.padding(start = 16.dp))
+                        BasicComponent(
+                            title = "前往朗读设置",
+                            summary = "引擎 / 服务 / 音色 / 试听都在那一页",
+                            onClick = onOpenTtsSettings,
+                            endActions = {
+                                Icon(
+                                    Icons.Filled.ChevronRight, contentDescription = null,
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
                             },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(theme.name, color = Color(theme.textColor), fontSize = 11.sp, maxLines = 1)
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            SwitchRow("首行缩进", ns.indentFirstLine) { scope.launch { store.setNovelIndent(it) } }
-            SwitchRow("自动分段", ns.autoParagraph) { scope.launch { store.setNovelAutoPara(it) } }
         }
+    }
+}
+
+/** 十六进制颜色输入行：#RRGGBB / #AARRGGBB，输入合法才生效。 */
+@Composable
+private fun HexColorRow(label: String, value: Long, onApply: (Long) -> Unit) {
+    var text by remember(value) { mutableStateOf(String.format("#%06X", value and 0xFFFFFF)) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.width(96.dp))
+        Box(
+            Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
+                .background(Color(value))
+                .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+        )
+        Spacer(Modifier.width(10.dp))
+        androidx.compose.material3.OutlinedTextField(
+            value = text,
+            onValueChange = { t ->
+                text = t
+                val hex = t.removePrefix("#")
+                val parsed = when (hex.length) {
+                    6 -> hex.toLongOrNull(16)?.let { 0xFF000000L or it }
+                    8 -> hex.toLongOrNull(16)
+                    else -> null
+                }
+                if (parsed != null) onApply(parsed)
+            },
+            singleLine = true,
+            label = { Text("颜色") },
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -1818,19 +2228,7 @@ private fun NumSlider(label: String, value: Float, range: ClosedFloatingPointRan
 
 @Composable
 private fun SegRow(label: String, labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth()) {
-            labels.forEachIndexed { i, text ->
-                Button(
-                    onClick = { onSelect(i) },
-                    modifier = Modifier.weight(1f).padding(horizontal = 2.dp),
-                    colors = if (i == selected) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors(),
-                ) { Text(text, maxLines = 1, fontSize = 12.sp) }
-            }
-        }
-    }
+    ReaderSegRow(label = label, labels = labels, selected = selected, onSelect = onSelect)
 }
 
 @Composable
@@ -1848,6 +2246,7 @@ private fun ChapterListSheet(
     currentChapterIndex: Int,
     reversed: Boolean,
     volumeFlags: List<Boolean> = emptyList(),
+    volumeNames: List<String> = emptyList(),
     order: List<Int> = emptyList(),
     smartSort: Boolean = false,
     onSmartSortChange: (Boolean) -> Unit = {},
@@ -1859,6 +2258,58 @@ private fun ChapterListSheet(
     val displayOrder = if (order.size == chapters.size) order else chapters.indices.toList().let { if (reversed) it.reversed() else it }
     // 卷标题只当分组标题：不占「章」数、不可点击；标题里按可读章数统计，用户数得对得上。
     val readableCount = if (volumeFlags.size == chapters.size) volumeFlags.count { !it } else chapters.size
+
+    // 按卷分组：书名目录里「第三卷 扬名修魔海 第一百四十一章」这类前缀已被剥进卷名，
+    // 连续同一卷的章归一组，组头可折叠；无卷的章归到无头分组（老书/短篇不显示空标题）。
+    data class TocSection(val name: String, val indices: List<Int>)
+    val sections = remember(show, displayOrder, volumeFlags, volumeNames) {
+        val res = ArrayList<TocSection>()
+        var curName = "__init__"
+        var bucket = ArrayList<Int>()
+        fun flush() {
+            if (bucket.isNotEmpty()) res.add(TocSection(if (curName == "__init__") "" else curName, bucket.toList()))
+            bucket = ArrayList()
+        }
+        for (ci in displayOrder) {
+            val isVol = volumeFlags.getOrNull(ci) == true
+            val name = volumeNames.getOrNull(ci).orEmpty()
+            if (isVol) {
+                flush()
+                curName = chapters.getOrNull(ci)?.title.orEmpty().ifBlank { name }
+                continue
+            }
+            if (name != curName) { flush(); curName = name }
+            bucket.add(ci)
+        }
+        flush()
+        res
+    }
+    // 默认只展开当前章所在的那一卷，其余收起——2000+ 章的目录一屏能扫完。
+    val expanded = remember(show, sections, currentChapterIndex) {
+        mutableStateMapOf<Int, Boolean>().apply {
+            sections.forEachIndexed { i, s -> put(i, s.indices.contains(currentChapterIndex)) }
+        }
+    }
+    // 打开目录直接落到当前章（折叠后列表更短，不滚就等于每次从头翻）
+    val listState = rememberLazyListState()
+    val currentFlat = remember(show, sections, currentChapterIndex) {
+        var pos = 0
+        var found = -1
+        sections.forEachIndexed { si, sec ->
+            if (sec.name.isNotEmpty()) pos += 1
+            val open = sec.name.isEmpty() || sec.indices.contains(currentChapterIndex)
+            if (open) {
+                val local = sec.indices.indexOf(currentChapterIndex)
+                if (local >= 0) found = pos + local
+                pos += sec.indices.size
+            }
+        }
+        found
+    }
+    LaunchedEffect(show, currentFlat) {
+        if (show && currentFlat >= 0) listState.scrollToItem(currentFlat)
+    }
+
     OverlayBottomSheet(show = show, title = "章节（$readableCount）", onDismissRequest = onDismiss) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("智能排序", fontSize = MiuixTheme.textStyles.body2.fontSize, modifier = Modifier.weight(1f))
@@ -1869,33 +2320,61 @@ private fun ChapterListSheet(
             fontSize = MiuixTheme.textStyles.footnote1.fontSize,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-            itemsIndexed(displayOrder) { displayIdx, chapterIndex ->
-                val ch = chapters.getOrNull(chapterIndex) ?: return@itemsIndexed
-                val isVolume = volumeFlags.getOrNull(chapterIndex) == true
-                val selected = !isVolume && chapterIndex == currentChapterIndex
-                Row(
-                    Modifier.fillMaxWidth()
-                        .background(if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                        .then(
-                            if (isVolume) Modifier
-                            else Modifier.pointerInput(displayIdx) { detectTapGestures { onSelect(chapterIndex) } }
-                        )
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (isVolume) "▍${ch.title}" else ch.title,
-                        color = when {
-                            isVolume -> MiuixTheme.colorScheme.primary
-                            selected -> MiuixTheme.colorScheme.primary
-                            else -> MiuixTheme.colorScheme.onBackground
-                        },
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        fontSize = MiuixTheme.textStyles.body1.fontSize, maxLines = 1,
-                    )
+        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+            sections.forEachIndexed { si, sec ->
+                if (sec.name.isNotEmpty()) {
+                    val open = expanded[si] == true
+                    item(key = "vol-$si-${sec.name}") {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .pointerInput(si) { detectTapGestures { expanded[si] = !open } }
+                                .padding(start = 10.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (open) "▾ " else "▸ ", color = MiuixTheme.colorScheme.primary,
+                                fontSize = MiuixTheme.textStyles.body1.fontSize)
+                            Text(
+                                sec.name,
+                                color = MiuixTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = MiuixTheme.textStyles.body1.fontSize, maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("${sec.indices.size} 章",
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = MiuixTheme.textStyles.footnote1.fontSize)
+                        }
+                        HorizontalDivider()
+                    }
                 }
-                HorizontalDivider()
+                if (sec.name.isEmpty() || expanded[si] == true) {
+                    items(sec.indices, key = { "ch-$it-$si" }) { chapterIndex ->
+                        val ch = chapters.getOrNull(chapterIndex) ?: return@items
+                        val isVolume = volumeFlags.getOrNull(chapterIndex) == true
+                        val selected = !isVolume && chapterIndex == currentChapterIndex
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                                .then(
+                                    if (isVolume) Modifier
+                                    else Modifier.pointerInput(chapterIndex) { detectTapGestures { onSelect(chapterIndex) } }
+                                )
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                ch.title,
+                                color = when {
+                                    selected -> MiuixTheme.colorScheme.primary
+                                    else -> MiuixTheme.colorScheme.onBackground
+                                },
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = MiuixTheme.textStyles.body1.fontSize, maxLines = 1,
+                            )
+                        }
+                        HorizontalDivider()
+                    }
+                }
             }
         }
     }
@@ -2121,3 +2600,73 @@ private fun TextSelectionMenuSheet(
     }
 }
 
+
+/** 朗读播放面板：从迷你条点开，含暂停/继续、倍速、定时关闭。 */
+@androidx.compose.runtime.Composable
+private fun AloudPlayerSheet(
+    show: Boolean,
+    chapterTitle: String,
+    paused: Boolean,
+    rate: Float,
+    timerMinutes: Int,
+    onDismiss: () -> Unit,
+    onToggle: () -> Unit,
+    onStop: () -> Unit,
+    onRate: (Float) -> Unit,
+    onTimer: (Int) -> Unit,
+) {
+    val rates = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+    val rateIndex = rates.indexOfFirst { kotlin.math.abs(it - rate) < 0.01f }.let { if (it < 0) 1 else it }
+    val timers = listOf(0, 5, 15, 30, 60)
+    val timerIndex = timers.indexOfFirst { it == timerMinutes }.let { if (it < 0) 0 else it }
+    val rateLabels = listOf("0.75x", "1.0x", "1.25x", "1.5x", "2.0x")
+    val timerLabels = listOf("不开启", "5分", "15分", "30分", "60分")
+    OverlayBottomSheet(show = show, title = "朗读播放", onDismissRequest = onDismiss) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
+            Text(
+                chapterTitle.ifBlank { "正在朗读" },
+                style = MiuixTheme.textStyles.body2,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = onToggle,
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (paused) "继续朗读" else "暂停朗读")
+                }
+                Button(
+                    onClick = onStop,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("停止")
+                }
+            }
+
+            SmallTitle(text = "倍速", modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+            TabRow(
+                tabs = rateLabels,
+                selectedTabIndex = rateIndex,
+                onTabSelected = { onRate(rates[it]) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            SmallTitle(text = "定时关闭", modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+            TabRow(
+                tabs = timerLabels,
+                selectedTabIndex = timerIndex,
+                onTabSelected = { onTimer(timers[it]) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "定时到点会暂停朗读，进度保留，回来点一下就能接着念。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+    }
+}
