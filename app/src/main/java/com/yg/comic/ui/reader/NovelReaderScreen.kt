@@ -327,7 +327,7 @@ private fun NovelReaderContent(
 
     // 高度预算：顶部避让摄像头挖孔(displayCutout)；底部预留「版底信息栏」+ 屏幕最底手势安全区，
     // 让正文最后一行与信息栏都抬离屏幕最底那条手势提示，不被压住。
-    val footerHeightDp = 30f
+    val footerHeightDp = 24f
     // 屏幕最底安全区：沉浸隐藏导航栏后 systemBars 底为 0，用固定值兜底手势条区域。
     val bottomSafePx = maxOf(WindowInsets.navigationBars.getBottom(density).toFloat(), with(density) { 20.dp.toPx() })
     val cutoutTopPx = WindowInsets.displayCutout.getTop(density)
@@ -340,7 +340,6 @@ private fun NovelReaderContent(
         - cutoutTopPx
         - with(density) { footerHeightDp.dp.toPx() }
         - bottomSafePx
-        - with(density) { 8.dp.toPx() }
         - with(density) { ns.verticalMargin.dp.toPx() })
         .coerceAtLeast(240f)
     val usableHeightPx = if (measuredContentHeightPx > 0f) measuredContentHeightPx else estimatedHeightPx
@@ -882,8 +881,8 @@ private fun NovelReaderContent(
                         // 之前两者叠加导致正文上方页顶留 16dp、页底却空出 16+信息栏+间隙+手势 一整条约 74dp
                         // 的大白带（用户报的「下方总是留白」）。现只留顶部 margin，页底由信息栏区承担。
                         .padding(top = ns.verticalMargin.dp)
-                        // 底部避让版底信息条 + 它与正文之间的 8dp 间隙 + 手势安全区。
-                        .padding(bottom = (footerHeightDp + 8f).dp + with(density) { bottomSafePx.toDp() })
+                        // 底部只避让版底信息条 + 手势安全区（不再额外加 8dp 间隙，避免页底多空一条）。
+                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() })
                         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
                 )
             }
@@ -896,7 +895,7 @@ private fun NovelReaderContent(
                 usableWidthPx = usableWidthPx,
                 paraSpacingPx = paraSpacingPx,
                 listState = listState,
-                bottomInsetDp = (footerHeightDp + 8f) + with(density) { bottomSafePx.toDp() }.value,
+                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
             )
         }
