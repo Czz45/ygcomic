@@ -335,9 +335,9 @@ private fun NovelReaderContent(
 
     // 高度预算：顶部避让摄像头挖孔(displayCutout)；底部预留「版底信息栏」+ 屏幕最底手势安全区，
     // 让正文最后一行与信息栏都抬离屏幕最底那条手势提示，不被压住。
-    // 版底信息栏高度：11sp 文字实测约 15dp，给到 24dp 即够垂直居中且不贴手势区；
-    // 原为 30dp，其中多余部分是被从正文高度里白白扣掉的水分（用户报页底留白近两行）。
-    val footerHeightDp = 24f
+    // 版底信息栏高度：11sp 文字实测约 15px，16dp 垂直居中即够、贴底不虚占。
+    // 原 30dp→24dp→16dp：每降一档都把被白白从正文高度里扣掉的水分挤回正文，页底可多排近一行。
+    val footerHeightDp = 16f
     // 屏幕最底安全区：沉浸隐藏导航栏后 systemBars 底为 0，用固定值兜底手势条区域。
     val bottomSafePx = maxOf(WindowInsets.navigationBars.getBottom(density).toFloat(), with(density) { 20.dp.toPx() })
     val cutoutTopPx = WindowInsets.displayCutout.getTop(density)
@@ -1955,8 +1955,18 @@ private fun NovelSettingsScreen(
     val tabs = listOf("外观", "排版", "字体", "翻页", "文本", "朗读")
     var tab by remember { mutableIntStateOf(0) }
 
-    Scaffold {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    // 设置页打开时拦截系统返回：先关设置页回到小说内部，而不是直接 pop 退回书架。
+    androidx.activity.compose.BackHandler(enabled = show) { onBack() }
+
+    Scaffold { inner ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                // 吃 Scaffold 顶部 inset（状态栏），避免标题被状态栏压住；底部留 24dp。
+                .padding(top = inner.calculateTopPadding())
+                .padding(bottom = 24.dp)
+        ) {
             LargeTitle(title = "小说阅读设置", onBack = onBack)
 
             Text(
