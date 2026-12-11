@@ -349,7 +349,8 @@ private fun NovelReaderContent(
     val estimatedHeightPx = (with(density) { configuration.screenHeightDp.dp.toPx() }
         - cutoutTopPx
         - with(density) { footerHeightDp.dp.toPx() }
-        - with(density) { ns.verticalMargin.dp.toPx() })  // 页底只扣信息条高度一份（小白条由信息条自身规避），与渲染处 padding(bottom=footerHeightDp) 一致
+        - bottomSafePx
+        - with(density) { ns.verticalMargin.dp.toPx() })  // 与 padding(bottom=footerHeightDp+bottomSafe) 一致：信息条高度+其抬高的手势区
         .coerceAtLeast(240f)
     val usableHeightPx = if (measuredContentHeightPx > 0f) measuredContentHeightPx else estimatedHeightPx
     // 正文排版宽度：先把「屏宽 - 两倍边距」按整数个字符宽向下取整。
@@ -868,10 +869,9 @@ private fun NovelReaderContent(
                         // 否则「页边距 + 页脚区」相加会在每页底部空出一整块（用户报告的页底留白）。
                         // 预算公式 estimatedHeightPx 已同步只扣一份 verticalMargin（仅页顶），二者一致。
                         .padding(top = ns.verticalMargin.dp)
-                        // 页底只给信息条自身高度留位：正文底边紧贴信息条上沿。
-                        // 小白条（手势区）由信息条自己上抬规避（见 ChapterFooter 的 bottom padding），
-                        // 不再让正文为它重复让位，否则「信息条高度＋手势区」叠加会在页底空出一大块。
-                        .padding(bottom = footerHeightDp.dp)
+                        // 正文让位 = 信息条高度 + 信息条抬高的手势区(bottomSafe)：正文底边正好贴到
+                        // 「抬高后信息条」的上沿，既不重叠也不多留空。信息条自身 align(BottomCenter)+padding(bottom=bottomSafe)。
+                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() })
                         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
                 )
             }
@@ -884,8 +884,8 @@ private fun NovelReaderContent(
                 usableWidthPx = usableWidthPx,
                 paraSpacingPx = paraSpacingPx,
                 listState = listState,
-                // 底部只留信息条高度，正文/滚动内容紧贴信息条上沿；小白条由信息条自身规避，不重复让位。
-                bottomInsetDp = footerHeightDp,
+                // 滚动内容让位 = 信息条高度 + 信息条抬高的手势区(bottomSafe)，与翻页模式 padding 一致，贴信息条顶不重叠。
+                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
             )
         }
