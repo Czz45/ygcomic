@@ -349,8 +349,7 @@ private fun NovelReaderContent(
     val estimatedHeightPx = (with(density) { configuration.screenHeightDp.dp.toPx() }
         - cutoutTopPx
         - with(density) { footerHeightDp.dp.toPx() }
-        - bottomSafePx
-        - with(density) { ns.verticalMargin.dp.toPx() })  // 页底不再叠加页边距：底部只保留页脚区一份，且不再额外加 8dp 间隙（水上加水的留白）
+        - with(density) { ns.verticalMargin.dp.toPx() })  // 页底只扣信息条高度一份（小白条由信息条自身规避），与渲染处 padding(bottom=footerHeightDp) 一致
         .coerceAtLeast(240f)
     val usableHeightPx = if (measuredContentHeightPx > 0f) measuredContentHeightPx else estimatedHeightPx
     // 正文排版宽度：先把「屏宽 - 两倍边距」按整数个字符宽向下取整。
@@ -869,8 +868,10 @@ private fun NovelReaderContent(
                         // 否则「页边距 + 页脚区」相加会在每页底部空出一整块（用户报告的页底留白）。
                         // 预算公式 estimatedHeightPx 已同步只扣一份 verticalMargin（仅页顶），二者一致。
                         .padding(top = ns.verticalMargin.dp)
-                        // 页底只留版底信息条+手势安全区这一份（页脚就住在这块区域里），不再额外加 8dp 间隙。
-                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() })
+                        // 页底只给信息条自身高度留位：正文底边紧贴信息条上沿。
+                        // 小白条（手势区）由信息条自己上抬规避（见 ChapterFooter 的 bottom padding），
+                        // 不再让正文为它重复让位，否则「信息条高度＋手势区」叠加会在页底空出一大块。
+                        .padding(bottom = footerHeightDp.dp)
                         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
                 )
             }
@@ -883,7 +884,8 @@ private fun NovelReaderContent(
                 usableWidthPx = usableWidthPx,
                 paraSpacingPx = paraSpacingPx,
                 listState = listState,
-                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value,
+                // 底部只留信息条高度，正文/滚动内容紧贴信息条上沿；小白条由信息条自身规避，不重复让位。
+                bottomInsetDp = footerHeightDp,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
             )
         }
@@ -900,7 +902,9 @@ private fun NovelReaderContent(
                 color = textColor.copy(alpha = 0.5f),
                 sideMarginDp = ns.sideMargin,
                 heightDp = footerHeightDp,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                // 信息条自身规避小白条：往上抬 bottomSafe，正文因此紧贴其顶、页底不留大空。
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = with(density) { bottomSafePx.toDp() }),
             )
         }
 
