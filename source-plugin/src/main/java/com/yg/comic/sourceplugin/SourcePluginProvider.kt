@@ -63,21 +63,14 @@ class SourcePluginProvider : ContentProvider() {
         }
     }
 
+    /**
+     * 只统计"真正可导入"的源数量：premium + yiciyuan + 4 个内置 mihon_builtin APK。
+     * 注意：mihon_extensions.json 只是 Mihon 商店的在线可下载清单，随安装包并不导入，
+     * 故不计入 sourceCount，避免把"商店目录"当成"已接入源"虚高充数。
+     */
     private fun countSources(ctx: android.content.Context): Int {
         var n = arrayLen(ctx, "premium_sources.json") + arrayLen(ctx, "yiciyuan_sources.json")
-        n += try {
-            ctx.assets.open("mihon_extensions.json").use { input ->
-                val arr = JSONArray(input.readBytes().toString(Charsets.UTF_8))
-                var s = 0
-                for (i in 0 until arr.length()) {
-                    s += arr.getJSONObject(i).optJSONArray("sources")?.length() ?: 0
-                }
-                s
-            }
-        } catch (e: Exception) {
-            0
-        }
-        n += 4 // 4 个 mihon_builtin 扩展 APK
+        n += 4 // 4 个 mihon_builtin 扩展 APK，每个至少 1 个源
         return n
     }
 

@@ -335,7 +335,9 @@ private fun NovelReaderContent(
 
     // 高度预算：顶部避让摄像头挖孔(displayCutout)；底部预留「版底信息栏」+ 屏幕最底手势安全区，
     // 让正文最后一行与信息栏都抬离屏幕最底那条手势提示，不被压住。
-    val footerHeightDp = 30f
+    // 版底信息栏高度：11sp 文字实测约 15dp，给到 24dp 即够垂直居中且不贴手势区；
+    // 原为 30dp，其中多余部分是被从正文高度里白白扣掉的水分（用户报页底留白近两行）。
+    val footerHeightDp = 24f
     // 屏幕最底安全区：沉浸隐藏导航栏后 systemBars 底为 0，用固定值兜底手势条区域。
     val bottomSafePx = maxOf(WindowInsets.navigationBars.getBottom(density).toFloat(), with(density) { 20.dp.toPx() })
     val cutoutTopPx = WindowInsets.displayCutout.getTop(density)
@@ -348,8 +350,7 @@ private fun NovelReaderContent(
         - cutoutTopPx
         - with(density) { footerHeightDp.dp.toPx() }
         - bottomSafePx
-        - with(density) { 8.dp.toPx() }
-        - with(density) { ns.verticalMargin.dp.toPx() * 2 })
+        - with(density) { ns.verticalMargin.dp.toPx() })  // 页底不再叠加页边距：底部只保留页脚区一份，且不再额外加 8dp 间隙（水上加水的留白）
         .coerceAtLeast(240f)
     val usableHeightPx = if (measuredContentHeightPx > 0f) measuredContentHeightPx else estimatedHeightPx
     // 正文排版宽度：先把「屏宽 - 两倍边距」按整数个字符宽向下取整。
@@ -864,11 +865,12 @@ private fun NovelReaderContent(
                     aloudPos = aloudPos,
                     modifier = Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.displayCutout) // 仅避让摄像头挖孔
-                        // 上下边距（可调）：页顶与页底对称留白，正文不贴屏幕顶。
-                        // 分页高度预算已同步扣除 2*verticalMargin（estimatedHeightPx），二者一致。
-                        .padding(vertical = ns.verticalMargin.dp)
-                        // 底部再避让版底信息条+手势安全区。
-                        .padding(bottom = (footerHeightDp + 8f).dp + with(density) { bottomSafePx.toDp() })
+                        // 页顶页边距（可调）。页底不再叠加页边距——底部只保留页脚区一份，
+                        // 否则「页边距 + 页脚区」相加会在每页底部空出一整块（用户报告的页底留白）。
+                        // 预算公式 estimatedHeightPx 已同步只扣一份 verticalMargin（仅页顶），二者一致。
+                        .padding(top = ns.verticalMargin.dp)
+                        // 页底只留版底信息条+手势安全区这一份（页脚就住在这块区域里），不再额外加 8dp 间隙。
+                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() })
                         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
                 )
             }
@@ -881,7 +883,7 @@ private fun NovelReaderContent(
                 usableWidthPx = usableWidthPx,
                 paraSpacingPx = paraSpacingPx,
                 listState = listState,
-                bottomInsetDp = (footerHeightDp + 8f) + with(density) { bottomSafePx.toDp() }.value,
+                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
             )
         }
@@ -1445,7 +1447,7 @@ private fun ScrollParagraphList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
-                .padding(top = ns.verticalMargin.dp, bottom = (ns.verticalMargin.dp.value + bottomInsetDp).dp),
+                .padding(top = ns.verticalMargin.dp, bottom = bottomInsetDp.dp),
         ) {
             itemsIndexed(blocks) { _, item ->
                 val (raw, isTitle) = item
