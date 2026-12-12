@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.LocalLibrary
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,7 @@ import com.yg.comic.ui.settings.SettingsScreen
 import com.yg.comic.ui.settings.TtsSettingsScreen
 import com.yg.comic.ui.reader.ReaderScreen
 import com.yg.comic.ui.imports.ImportScreen
+import com.yg.comic.music.MusicShelfScreen
 import com.yg.comic.ui.placeholder.PlaceholderScreen
 import com.yg.comic.ui.detail.BookDetailScreen
 import com.yg.comic.ui.detail.BookDetailViewModel
@@ -59,10 +61,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 sealed class Tab(val route: String, val label: String, val icon: ImageVector) {
     data object Home : Tab("home", "首页", Icons.Filled.AutoStories)
     data object Shelf : Tab("shelf", "资源库", Icons.Filled.LocalLibrary)
+    data object Music : Tab("music", "音乐", Icons.Filled.LibraryMusic)
     data object Settings : Tab("settings", "设置", Icons.Filled.Settings)
 }
 
-private val TABS = listOf(Tab.Home, Tab.Shelf, Tab.Settings)
+private val TABS = listOf(Tab.Home, Tab.Shelf, Tab.Music, Tab.Settings)
 
 // 转场：进入页「轻微放大 + 淡入」有推进感；退出页仅淡出不缩放不位移。
 // 关键：退出页不位移，才不会在转场期间「推动」身后的页面造成变动感。
@@ -202,6 +205,13 @@ fun AppRoot(store: SettingsStore) {
                         onPlayerActiveChange = { animePlayerActive = it },
                         shelf = shelf,
                     )
+                }
+            }
+            composable(Tab.Music.route) {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(
+                    WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+                )) {
+                    MusicShelfScreen(repo, bottomClearance = shelfBottomClearance)
                 }
             }
             composable(Tab.Settings.route) {

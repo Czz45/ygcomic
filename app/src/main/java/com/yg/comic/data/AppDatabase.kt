@@ -168,7 +168,18 @@ data class BookmarkEntity(
     val createdAt: Long = 0,
 )
 
-private class DbOpenHelper(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "ygcomic.db", null, 13) {
+/** 本地音乐曲目（从用户选的歌曲文件夹递归扫描而来）。folderUri = 源文件夹，trackUri = 单个音频文件。 */
+data class MusicTrackEntity(
+    val id: Long = 0,
+    val folderUri: String,
+    val trackUri: String,
+    val title: String,
+    val artist: String = "",
+    val durationMs: Long = 0,
+    val sortIndex: Int = 0,
+)
+
+private class DbOpenHelper(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "ygcomic.db", null, 14) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE books(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,coverPath TEXT,mediaType TEXT NOT NULL,sourceLabel TEXT NOT NULL,favorite INTEGER NOT NULL,sortField INTEGER NOT NULL,createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,pageCount INTEGER NOT NULL,collectionId INTEGER,customTags TEXT NOT NULL,lastOpenedAt INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE fragments(id INTEGER PRIMARY KEY AUTOINCREMENT,bookId INTEGER NOT NULL,kind TEXT NOT NULL,sourcePath TEXT NOT NULL,entryPrefix TEXT NOT NULL,orderIndex INTEGER NOT NULL,pageCount INTEGER NOT NULL,passwordAlias TEXT)")
@@ -186,6 +197,8 @@ private class DbOpenHelper(ctx: Context) : SQLiteOpenHelper(ctx.applicationConte
         db.execSQL("CREATE TABLE replace_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,groupName TEXT NOT NULL,pattern TEXT NOT NULL,replacement TEXT NOT NULL,scope TEXT NOT NULL DEFAULT '',scopeTitle INTEGER NOT NULL DEFAULT 0,scopeContent INTEGER NOT NULL DEFAULT 1,excludeScope TEXT NOT NULL DEFAULT '',isEnabled INTEGER NOT NULL DEFAULT 1,isRegex INTEGER NOT NULL DEFAULT 1,timeoutMillisecond INTEGER NOT NULL DEFAULT 3000,sortOrder INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,bookId INTEGER NOT NULL,chapterIndex INTEGER NOT NULL,chapterTitle TEXT NOT NULL,charOffset INTEGER NOT NULL,snippet TEXT NOT NULL,createdAt INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX idx_bookmark_book ON bookmarks(bookId,chapterIndex)")
+        db.execSQL("CREATE TABLE music_tracks(id INTEGER PRIMARY KEY AUTOINCREMENT,folderUri TEXT NOT NULL,trackUri TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL DEFAULT '',durationMs INTEGER NOT NULL DEFAULT 0,sortIndex INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE INDEX idx_music_track ON music_tracks(trackUri)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -240,6 +253,11 @@ private class DbOpenHelper(ctx: Context) : SQLiteOpenHelper(ctx.applicationConte
             // 316：书架「最近」排序需要记录上次打开时间，给 books 补列（旧行默认 0）。
             runCatching { db.execSQL("ALTER TABLE books ADD COLUMN lastOpenedAt INTEGER NOT NULL DEFAULT 0") }
         }
+        if (oldVersion < 14) {
+            // 本地音乐曲目表：从用户选的歌曲文件夹递归扫描。
+            db.execSQL("CREATE TABLE IF NOT EXISTS music_tracks(id INTEGER PRIMARY KEY AUTOINCREMENT,folderUri TEXT NOT NULL,trackUri TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL DEFAULT '',durationMs INTEGER NOT NULL DEFAULT 0,sortIndex INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_music_track ON music_tracks(trackUri)")
+        }
         if (oldVersion < 12) {
             // 书源归属项目标记：先加列（默认 legado 覆盖所有旧行），再按订阅链接回填 Mihon / 异次元。
             // ADD COLUMN 与 UPDATE 都只动新增列，原有行和原有列一条不丢。
@@ -265,6 +283,7 @@ class AppDatabase private constructor(context: Context) {
     private val networkBooksS = MutableStateFlow<List<NetworkBookEntity>>(emptyList())
     private val replaceRulesS = MutableStateFlow<List<ReplaceRuleEntity>>(emptyList())
     private val bookmarksS = MutableStateFlow<List<BookmarkEntity>>(emptyList())
+    private val musicTracksS = MutableStateFlow<List<MusicTrackEntity>>(emptyList())
 
     init { reloadAll() }
 
@@ -281,6 +300,7 @@ class AppDatabase private constructor(context: Context) {
         // 启动全表 load 会 OOM（真机 256MB heap 实测崩溃）。改为按需查库。
         replaceRulesS.value = query("replace_rules") { it.toReplaceRule() }
         bookmarksS.value = query("bookmarks") { it.toBookmark() }
+        musicTracksS.value = query("music_tracks") { it.toMusicTrack() }
     }
 
     @Synchronized
@@ -295,6 +315,7 @@ class AppDatabase private constructor(context: Context) {
             "network_books" -> networkBooksS.value = query("network_books") { it.toNetworkBook() }
             "replace_rules" -> replaceRulesS.value = query("replace_rules") { it.toReplaceRule() }
             "bookmarks" -> bookmarksS.value = query("bookmarks") { it.toBookmark() }
+            "music_tracks" -> musicTracksS.value = query("music_tracks") { it.toMusicTrack() }
         }
     }
 
@@ -393,6 +414,11 @@ class AppDatabase private constructor(context: Context) {
         cGet(this, "chapterTitle"), cInt(this, "charOffset"), cGet(this, "snippet"),
         cLong(this, "createdAt"),
     )
+    private fun Cursor.toMusicTrack() = MusicTrackEntity(
+        cLong(this, "id"), cGet(this, "folderUri"), cGet(this, "trackUri"),
+        cGet(this, "title"), cGet(this, "artist"), cLong(this, "durationMs"),
+        cInt(this, "sortIndex"),
+    )
 
     private fun bookCv(e: BookEntity) = ContentValues().apply {
         if (e.id != 0L) put("id", e.id)
@@ -464,6 +490,12 @@ class AppDatabase private constructor(context: Context) {
         put("chapterTitle", e.chapterTitle); put("charOffset", e.charOffset)
         put("snippet", e.snippet); put("createdAt", e.createdAt)
     }
+    private fun musicTrackCv(e: MusicTrackEntity) = ContentValues().apply {
+        if (e.id != 0L) put("id", e.id)
+        put("folderUri", e.folderUri); put("trackUri", e.trackUri)
+        put("title", e.title); put("artist", e.artist)
+        put("durationMs", e.durationMs); put("sortIndex", e.sortIndex)
+    }
 
     private val bookDaoImpl = BookDaoImpl()
     private val fragmentDaoImpl = FragmentDaoImpl()
@@ -476,6 +508,7 @@ class AppDatabase private constructor(context: Context) {
     private val chapterContentDaoImpl = ChapterContentDaoImpl()
     private val replaceRuleDaoImpl = ReplaceRuleDaoImpl()
     private val bookmarkDaoImpl = BookmarkDaoImpl()
+    private val musicTrackDaoImpl = MusicTrackDaoImpl()
 
     fun bookDao(): BookDao = bookDaoImpl
     fun fragmentDao(): FragmentDao = fragmentDaoImpl
@@ -488,6 +521,7 @@ class AppDatabase private constructor(context: Context) {
     fun chapterContentDao(): ChapterContentDao = chapterContentDaoImpl
     fun replaceRuleDao(): ReplaceRuleDao = replaceRuleDaoImpl
     fun bookmarkDao(): BookmarkDao = bookmarkDaoImpl
+    fun musicTrackDao(): MusicTrackDao = musicTrackDaoImpl
 
     inner class BookDaoImpl : BookDao {
         override fun allBooks(): Flow<List<BookEntity>> =
@@ -798,6 +832,33 @@ class AppDatabase private constructor(context: Context) {
         }
     }
 
+    inner class MusicTrackDaoImpl : MusicTrackDao {
+        override fun all(): Flow<List<MusicTrackEntity>> =
+            musicTracksS.map { list -> list.sortedWith(compareBy({ it.sortIndex }, { it.id })) }
+        override suspend fun allSnapshot(): List<MusicTrackEntity> =
+            musicTracksS.value.sortedWith(compareBy({ it.sortIndex }, { it.id }))
+        override suspend fun insertAll(list: List<MusicTrackEntity>) {
+            write { db -> list.forEach { db.insertWithOnConflict("music_tracks", null, musicTrackCv(it), SQLiteDatabase.CONFLICT_REPLACE) } }
+            reload("music_tracks")
+        }
+        override suspend fun deleteFolders(folderUris: List<String>) {
+            write { db -> folderUris.forEach { db.delete("music_tracks", "folderUri=?", arrayOf(it)) } }
+            reload("music_tracks")
+        }
+        override suspend fun deleteFolderPrefix(prefix: String) {
+            write { db -> db.delete("music_tracks", "trackUri LIKE ?", arrayOf("$prefix%")) }
+            reload("music_tracks")
+        }
+        override suspend fun delete(id: Long) {
+            write { it.delete("music_tracks", "id=?", arrayOf(id.toString())) }
+            reload("music_tracks")
+        }
+        override suspend fun clear() {
+            write { it.delete("music_tracks", null, null) }
+            reload("music_tracks")
+        }
+    }
+
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -905,6 +966,16 @@ interface BookmarkDao {
     suspend fun insert(entity: BookmarkEntity): Long
     suspend fun delete(id: Long)
     suspend fun clearBook(bookId: Long)
+}
+
+interface MusicTrackDao {
+    fun all(): Flow<List<MusicTrackEntity>>
+    suspend fun allSnapshot(): List<MusicTrackEntity>
+    suspend fun insertAll(list: List<MusicTrackEntity>)
+    suspend fun deleteFolders(folderUris: List<String>)
+    suspend fun deleteFolderPrefix(prefix: String)
+    suspend fun delete(id: Long)
+    suspend fun clear()
 }
 
 // ---- 映射 ----

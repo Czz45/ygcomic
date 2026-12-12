@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
@@ -14,11 +14,11 @@ android {
         applicationId = "com.yg.comic"
         minSdk = 33 // This internal build uses the RC02 blur library.
         targetSdk = 35
-        versionCode = 353
-        versionName = "0.1.353"
+        versionCode = 354
+        versionName = "0.1.354"
         vectorDrawables { useSupportLibrary = true }
         ndk {
-            // 閸欐垵绔烽崠鍛涧鐢妇婀￠張?arm64閿涙稒婀伴崷鐗埬侀幏鐔锋珤鐎圭偞绁撮弮鏈电炊 -PincludeEmulatorAbi 閸旂姴娲?x86_64閵?
+            // 闁告瑦鍨电粩鐑藉礌閸涱厼娑ч悽顖ゅ濠€锟犲嫉?arm64闁挎稒绋掑﹢浼村捶閻楀煬渚€骞忛悢閿嬬彜閻庡湱鍋炵粊鎾籍閺堢數鐐?-PincludeEmulatorAbi 闁告梻濮村ú?x86_64闁?
             abiFilters += if (project.hasProperty("includeEmulatorAbi")) {
                 listOf("arm64-v8a", "x86_64")
             } else {
@@ -54,7 +54,7 @@ android {
             applicationIdSuffix = ".debug"
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
-        // 与正式/私仓包可共存的独立测试包：applicationId=com.yg.comic.test、versionName 追加 -test。
+        // 涓庢寮?绉佷粨鍖呭彲鍏卞瓨鐨勭嫭绔嬫祴璇曞寘锛歛pplicationId=com.yg.comic.test銆乿ersionName 杩藉姞 -test銆?
         create("coexist") {
             initWith(getByName("release"))
             applicationIdSuffix = ".test"
@@ -119,16 +119,16 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.serialization.json.okio)
-    // Mihon/Tachiyomi 閹碘晛鐫嶉柅姘崇箖 parentFirstPrefixes(kotlinx./rx.)閸氭垵顔栨稉鏄忣洣鏉╂瑤琚辨稉顏勵啀閺冨繒娈戠猾浼欑幢
-    // 閹碘晛鐫?APK 閼奉亣闊╂稉宥嗗ⅵ閸栧拑绱濈€瑰じ瀵岀紓鍝勬皑 NoClassDefFoundError閿涘潰angamillion 缂?ProtoNumber 鐎圭偞绁村畷鈺嬬礆閵?
+    // Mihon/Tachiyomi 闁圭鏅涢惈宥夋焻濮樺磭绠?parentFirstPrefixes(kotlinx./rx.)闁告碍鍨甸鏍ㄧ▔閺勫浚娲ｉ弶鈺傜懁鐞氳鲸绋夐鍕靛晙闁哄啫绻掑▓鎴犵尵娴兼瑧骞?
+    // 闁圭鏅涢惈?APK 闁煎浜ｉ棅鈺傜▔瀹ュ棗鈪甸柛鏍ф嫅缁辨繄鈧懓銇樼€靛瞼绱撻崫鍕殤 NoClassDefFoundError闁挎稑娼癮ngamillion 缂?ProtoNumber 閻庡湱鍋炵粊鏉戠暦閳哄绀嗛柕?
     implementation(libs.kotlinx.serialization.protobuf)
     implementation(libs.rx.java)
 
-    // Mihon/Tachiyomi 閹碘晛鐫嶆潻鎰攽閻滎垰顣ㄩ敍鍫熷⒖鐏?APK 鏉╂劘顢戦弮鏈电贩鐠ф牞绻栨禍娑氭埂鐎圭偛鐤勯悳甯礉娑撳秷鍏橀悽銊х椽鐠囨垶婀?stub閿?
+    // Mihon/Tachiyomi 闁圭鏅涢惈宥嗘交閹邦垼鏀介柣婊庡灠椤ｃ劑鏁嶉崼鐔封挅閻?APK 閺夆晜鍔橀、鎴﹀籍閺堢數璐╅悹褎鐗炵换鏍ㄧ濞戞碍鍩傞悗鍦仜閻ゅ嫰鎮崇敮顔剧濞戞挸绉烽崗姗€鎮介妸褏妞介悹鍥ㄥ灦濠€?stub闁?
     implementation(libs.okhttp)
     implementation(libs.okhttp.brotli)
-    // okhttp-zstd 閸欘亙绻氶悾?okhttp3.zstd.Zstd 鏉╂瑤閲滅猾浼欑礉Mihon 閹碘晛鐫嶉幐澶岃閸氬秴绱╅悽銊ョ暊閿?
-    // 閹烘帡娅?zstd-kmp native閿涙ibzstd-kmp.so 閸︺劑鍎撮崚鍡欐埂閺堣桨绱伴崷?createJniZstd 閺?abort閵?
+    // okhttp-zstd 闁告瑯浜欑换姘舵偩?okhttp3.zstd.Zstd 閺夆晜鐟ら柌婊呯尵娴兼瑧绀塎ihon 闁圭鏅涢惈宥夊箰婢跺矁顫﹂柛姘Т缁扁晠鎮介妸銉ф殜闁?
+    // 闁圭儤甯″▍?zstd-kmp native闁挎稒顒bzstd-kmp.so 闁革负鍔戦崕鎾礆閸℃瑦鍩傞柡鍫ｆ〃缁变即宕?createJniZstd 闁?abort闁?
     implementation(libs.okhttp.zstd) {
         exclude(group = "com.squareup.zstd")
     }

@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.engine.ReaderChapterLayout
@@ -340,6 +341,12 @@ private fun NovelReaderContent(
     val footerHeightDp = 16f
     // 屏幕最底安全区：沉浸隐藏导航栏后 systemBars 底为 0，用固定值兜底手势条区域。
     val bottomSafePx = maxOf(WindowInsets.navigationBars.getBottom(density).toFloat(), with(density) { 20.dp.toPx() })
+    // 音乐迷你条：播放时出现（正文下方、信息条上方），停止/无曲时隐藏。有它时正文要再上缩一条高度。
+    val readerContext = androidx.compose.ui.platform.LocalContext.current
+    val musicController = remember { com.yg.comic.music.MusicController.get(readerContext) }
+    val musicState by musicController.state.collectAsStateWithLifecycle()
+    val musicBarVisible = musicState.hasTrack
+    val musicBarHeightDp = if (musicBarVisible) 48f else 0f
     val cutoutTopPx = WindowInsets.displayCutout.getTop(density)
     // 正文可视高度：必须与「渲染容器真实高度」严格一致，否则分页会把边界行算进本页，
     // 而渲染时该行落到容器外被裁成半行残影（翻页后它又是下一页完整首行 → 视觉上「重复」）。
@@ -349,8 +356,9 @@ private fun NovelReaderContent(
     val estimatedHeightPx = (with(density) { configuration.screenHeightDp.dp.toPx() }
         - cutoutTopPx
         - with(density) { footerHeightDp.dp.toPx() }
+        - with(density) { musicBarHeightDp.dp.toPx() }
         - bottomSafePx
-        - with(density) { ns.verticalMargin.dp.toPx() })  // 与 padding(bottom=footerHeightDp+bottomSafe) 一致：信息条高度+其抬高的手势区
+        - with(density) { ns.verticalMargin.dp.toPx() })  // 与 padding(bottom=footerHeightDp+musicBar+bottomSafe) 一致
         .coerceAtLeast(240f)
     val usableHeightPx = if (measuredContentHeightPx > 0f) measuredContentHeightPx else estimatedHeightPx
     // 正文排版宽度：先把「屏宽 - 两倍边距」按整数个字符宽向下取整。
@@ -871,7 +879,7 @@ private fun NovelReaderContent(
                         .padding(top = ns.verticalMargin.dp)
                         // 正文让位 = 信息条高度 + 信息条抬高的手势区(bottomSafe)：正文底边正好贴到
                         // 「抬高后信息条」的上沿，既不重叠也不多留空。信息条自身 align(BottomCenter)+padding(bottom=bottomSafe)。
-                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() })
+                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() } + musicBarHeightDp.dp)
                         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
                 )
             }
@@ -885,7 +893,7 @@ private fun NovelReaderContent(
                 paraSpacingPx = paraSpacingPx,
                 listState = listState,
                 // 滚动内容让位 = 信息条高度 + 信息条抬高的手势区(bottomSafe)，与翻页模式 padding 一致，贴信息条顶不重叠。
-                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value,
+                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value + musicBarHeightDp,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
             )
         }
@@ -905,6 +913,22 @@ private fun NovelReaderContent(
                 // 信息条自身规避小白条：往上抬 bottomSafe，正文因此紧贴其顶、页底不留大空。
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = with(density) { bottomSafePx.toDp() }),
+            )
+        }
+
+        // 音乐迷你播放条：信息条上方、正文下方。有曲时出现，停止隐藏；有它时正文已上缩一条高度。
+        if (!chromeVisible && musicBarVisible) {
+            ReaderMusicBar(
+                controller = musicController,
+                state = musicState,
+                textColor = textColor,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = ns.sideMargin.dp,
+                        end = ns.sideMargin.dp,
+                        bottom = with(density) { bottomSafePx.toDp() } + footerHeightDp.dp,
+                    ),
             )
         }
 
@@ -2653,4 +2677,75 @@ private fun AloudPlayerSheet(
             )
         }
     }
+}
+
+/** 阅读器底部音乐迷你条：上一首/播放暂停/下一首/循环 + 歌名。播时现，停时藏（由父组件按 hasTrack 控制显隐）。 */
+@Composable
+private fun ReaderMusicBar(
+    controller: com.yg.comic.music.MusicController,
+    state: com.yg.comic.music.MusicController.PlaybackState,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val track = state.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(textColor.copy(alpha = 0.08f))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                track?.title ?: "未在播放",
+                color = textColor.copy(alpha = 0.9f),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (state.durationMs > 0) {
+                Text(
+                    "${fmtMs(state.positionMs)} / ${fmtMs(state.durationMs)}",
+                    color = textColor.copy(alpha = 0.5f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { controller.prev(context) },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Filled.SkipPrevious, contentDescription = "上一首", tint = textColor, modifier = Modifier.size(22.dp)) }
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(50)).clickable { controller.toggle(context) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (state.playing) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
+                contentDescription = if (state.playing) "暂停" else "播放",
+                tint = textColor, modifier = Modifier.size(30.dp),
+            )
+        }
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { controller.next(context) },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Filled.SkipNext, contentDescription = "下一首", tint = textColor, modifier = Modifier.size(22.dp)) }
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { controller.toggleLoopMode() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (state.loopMode == com.yg.comic.music.MusicController.LoopMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                contentDescription = "循环模式", tint = textColor.copy(alpha = 0.7f), modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+private fun fmtMs(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(total / 60, total % 60)
 }

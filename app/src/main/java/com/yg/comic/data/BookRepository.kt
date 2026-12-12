@@ -266,6 +266,34 @@ class BookRepository(context: Context) {
         db.bookmarkDao().delete(id)
     }
 
+    // ---- 本地音乐 ----
+
+    val musicTracks: Flow<List<MusicTrackEntity>> = db.musicTrackDao().all()
+
+    suspend fun musicTracksSnapshot(): List<MusicTrackEntity> = withContext(Dispatchers.IO) {
+        db.musicTrackDao().allSnapshot()
+    }
+
+    suspend fun addMusicTracks(list: List<MusicTrackEntity>) = withContext(Dispatchers.IO) {
+        db.musicTrackDao().insertAll(list)
+    }
+
+    suspend fun deleteMusicFolders(folderUris: List<String>) = withContext(Dispatchers.IO) {
+        db.musicTrackDao().deleteFolders(folderUris)
+    }
+
+    suspend fun deleteMusicFolderPrefix(prefix: String) = withContext(Dispatchers.IO) {
+        db.musicTrackDao().deleteFolderPrefix(prefix)
+    }
+
+    suspend fun deleteMusicTrack(id: Long) = withContext(Dispatchers.IO) {
+        db.musicTrackDao().delete(id)
+    }
+
+    suspend fun clearMusicTracks() = withContext(Dispatchers.IO) {
+        db.musicTrackDao().clear()
+    }
+
     /** 首次启动时灌入内置默认屏蔽池（库为空才灌，不覆盖用户自定义） */
     suspend fun ensureDefaultReplaceRules() = withContext(Dispatchers.IO) {
         if (db.replaceRuleDao().all().firstOrNull().isNullOrEmpty()) {

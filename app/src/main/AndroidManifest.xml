@@ -8,6 +8,8 @@
     <!-- 后台预超分前台服务保活：切后台不被系统冻结，通知栏显示进度。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 音乐后台播放前台服务（mediaPlayback 类型）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 扫描本机已安装的 Mihon/Tachiyomi 扩展 APK（Android 11+ 包可见性） -->
@@ -79,6 +81,12 @@
             android:name=".sr.preload.SrForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 本地音乐后台播放前台服务：mediaPlayback 类型，通知栏/锁屏控制。 -->
+        <service
+            android:name=".music.MusicService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 
 </manifest>

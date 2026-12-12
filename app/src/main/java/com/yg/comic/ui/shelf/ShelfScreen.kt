@@ -61,6 +61,10 @@ import com.yg.comic.ui.anime.AnimeShelfCard
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.yg.comic.music.MusicScanner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
@@ -82,6 +86,7 @@ import top.yukonga.miuix.kmp.glass.GlassPopupAnchor
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.GlassTransformPopup
@@ -195,6 +200,33 @@ internal fun ShelfScreen(
     var renameText by remember { mutableStateOf("") }
     var mergeMode by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<Long>() }
+    // 「＋」添加菜单：导入书籍 / 添加歌曲文件夹
+    var showAddMenu by remember { mutableStateOf(false) }
+    val addScope = rememberCoroutineScope()
+    val musicCtx = LocalContext.current
+    var musicScanMsg by remember { mutableStateOf<String?>(null) }
+    val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            addScope.launch {
+                musicScanMsg = "扫描中…"
+                runCatching {
+                    musicCtx.contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                val existing = repo.musicTracksSnapshot()
+                val start = (existing.maxOfOrNull { it.sortIndex } ?: -1) + 1
+                val found = runCatching { MusicScanner.scan(musicCtx, uri, start) }.getOrDefault(emptyList())
+                if (found.isNotEmpty()) {
+                    repo.deleteMusicFolders(listOf(uri.toString()))
+                    repo.addMusicTracks(found)
+                    musicScanMsg = "已添加 ${found.size} 首到音乐页"
+                } else {
+                    musicScanMsg = "该文件夹未找到音频文件"
+                }
+            }
+        }
+    }
     val showAnime = !mergeMode && (animeOnly || filter == SHELF_ALL_CONTENT)
     val contentTypes = remember(globalBooks, path.isEmpty()) { shelfContentTypes(globalBooks, path.isEmpty()) }
     LaunchedEffect(contentTypes, filter) {
@@ -251,8 +283,8 @@ internal fun ShelfScreen(
                         )
                     }
                     Spacer(Modifier.width(6.dp))
-                    GlassIconButton(onClick = { nav.navigate("import") }) {
-                        Icon(Icons.Filled.Add, contentDescription = "导入")
+                    GlassIconButton(onClick = { showAddMenu = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = "添加")
                     }
                 },
                 bottomContent = {
@@ -514,6 +546,67 @@ internal fun ShelfScreen(
                     },
                 )
             }
+        }
+    }
+
+    // 「＋」添加菜单：导入书籍 / 添加歌曲文件夹（歌单进独立音乐页，不混书架书籍）
+    OverlayDialog(
+        show = showAddMenu,
+        title = "添加",
+        onDismissRequest = { showAddMenu = false },
+    ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(modifier = Modifier.fillMaxWidth(), onClick = {
+                showAddMenu = false
+                nav.navigate("import")
+            }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Book, contentDescription = null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("导入书籍", fontSize = MiuixTheme.textStyles.body1.fontSize)
+                        Text("ZIP / PDF / TXT / 图片文件夹", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth(), onClick = {
+                showAddMenu = false
+                musicFolderPicker.launch(null)
+            }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("添加歌曲文件夹", fontSize = MiuixTheme.textStyles.body1.fontSize)
+                        Text("递归扫描文件夹内音频，进「音乐」页", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+            }
+        }
+    }
+
+    // 扫描结果提示（短暂显示）
+    val scanMsg = musicScanMsg
+    if (scanMsg != null) {
+        LaunchedEffect(scanMsg) {
+            kotlinx.coroutines.delay(2600)
+            musicScanMsg = null
+        }
+        OverlayDialog(
+            show = true,
+            title = "音乐",
+            summary = scanMsg,
+            onDismissRequest = { musicScanMsg = null },
+        ) {
+            TextButton(text = "知道了", onClick = { musicScanMsg = null }, modifier = Modifier.fillMaxWidth())
         }
     }
 }
