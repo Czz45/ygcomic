@@ -62,6 +62,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -2072,6 +2076,30 @@ private fun NovelSettingsScreen(
 
                     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Column {
+                            val recentBg by store.novelRecentBg.collectAsState(initial = emptyList())
+                            val recentText by store.novelRecentText.collectAsState(initial = emptyList())
+                            ColorPaletteRow(
+                                label = "底色",
+                                value = ns.background,
+                                presets = BG_PALETTE,
+                                recents = recentBg,
+                                scope = scope,
+                            ) { picked, keep ->
+                                apply(ns.copy(background = picked))
+                                if (keep) scope.launch { store.addNovelRecentBg(picked) }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                            ColorPaletteRow(
+                                label = "文字色",
+                                value = ns.textColor,
+                                presets = TEXT_PALETTE,
+                                recents = recentText,
+                                scope = scope,
+                            ) { picked, keep ->
+                                apply(ns.copy(textColor = picked))
+                                if (keep) scope.launch { store.addNovelRecentText(picked) }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                             HexColorRow("自定义底色", ns.background) { apply(ns.copy(background = it)) }
                             HexColorRow("自定义文字色", ns.textColor) { apply(ns.copy(textColor = it)) }
                             Row(
@@ -2212,6 +2240,272 @@ private fun HexColorRow(label: String, value: Long, onApply: (Long) -> Unit) {
             label = { Text("颜色") },
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+/** 底色调色盘预设（偏纸感/护眼系深~浅） */
+private val BG_PALETTE = listOf(
+    0xFF2B2B2BL, 0xFF1A1713L, 0xFF101418L, 0xFF243024L, 0xFF2A2E3AL,
+    0xFFFFFFFFL, 0xFFF5F1E8L, 0xFFE3EFE0L, 0xFFE6EAF2L, 0xFFF0E4CCL,
+    0xFFFBE7C6L, 0xFFF6D6D6L, 0xFFD9E8F5L, 0xFFEADFF2L, 0xFF2E2A24L,
+)
+/** 文字色调色盘预设 */
+private val TEXT_PALETTE = listOf(
+    0xFFCFC8BCL, 0xFFFFFFFFL, 0xFF2B2B2BL, 0xFF3E3226L, 0xFF243024L,
+    0xFF5B4636L, 0xFF1A1713L, 0xFF7A6A55L, 0xFF4A5A6AL, 0xFF6A3B3BL,
+    0xFF8A6D3BL, 0xFF3B5A3BL, 0xFF3B3B6AL, 0xFF6A3B5AL, 0xFF9AA0A6L,
+)
+
+/** 调色盘中一格色块：选中态描边 */
+@Composable
+private fun ColorSwatch(color: Long, selected: Boolean, size: Dp = 34.dp, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        Modifier
+            .size(size)
+            .clip(shape)
+            .background(Color(color))
+            .then(
+                if (selected) Modifier.border(2.dp, MiuixTheme.colorScheme.primary, shape)
+                else Modifier.border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.15f), shape)
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Icon(
+                Icons.Filled.Check, contentDescription = null,
+                tint = if (isLight(color)) Color.Black else Color.White,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+/** 判断颜色偏亮 → 决定对勾/文字用黑还是白 */
+private fun isLight(argb: Long): Boolean {
+    val r = ((argb shr 16) and 0xFF) / 255f
+    val g = ((argb shr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    return (0.299f * r + 0.587f * g + 0.114f * b) > 0.6f
+}
+
+/**
+ * 调色盘一行：预设色卡 + 最近用过的自定义色 + 「自定义」打开取色盘。
+ * 点色卡立即生效；自定义取色盘里可勾选「记住这个颜色」存进最近。
+ */
+@Composable
+private fun ColorPaletteRow(
+    label: String,
+    value: Long,
+    presets: List<Long>,
+    recents: List<Long>,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onPick: (color: Long, remember: Boolean) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
+            Spacer(Modifier.weight(1f))
+            Text(
+                String.format("#%06X", value and 0xFFFFFF),
+                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            presets.forEach { c ->
+                ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == (value and 0xFFFFFFFFL)) { onPick(c, false) }
+            }
+            if (recents.isNotEmpty()) {
+                recents.forEach { c ->
+                    ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == (value and 0xFFFFFFFFL)) { onPick(c, false) }
+                }
+            }
+            // 自定义取色入口：渐变小圆 + 加号
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            listOf(Color(0xFFFF6B6B), Color(0xFFFFD93D), Color(0xFF6BCB77), Color(0xFF4D96FF))
+                        )
+                    )
+                    .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.15f), RoundedCornerShape(9.dp))
+                    .clickable { showPicker = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "自定义取色", tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+    if (showPicker) {
+        ColorPickerDialog(
+            initial = value,
+            onDismiss = { showPicker = false },
+        ) { picked, remember ->
+            onPick(picked, remember)
+            showPicker = false
+        }
+    }
+}
+
+/**
+ * 自定义取色盘：色相条 + 饱和度/明暗方块 + 实时预览 + 「记住」开关。
+ * 用 HSV 模型画，拖动/点击实时取色。
+ */
+@Composable
+private fun ColorPickerDialog(
+    initial: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (color: Long, remember: Boolean) -> Unit,
+) {
+    val hsv = remember {
+        val h = FloatArray(3)
+        android.graphics.Color.colorToHSV(initial.toInt(), h)
+        FloatArray(3) { h[it] }
+    }
+    var curHsv by remember { mutableStateOf(hsv) }
+    var rememberColor by remember { mutableStateOf(true) }
+    val curColor = remember(curHsv) { Color(android.graphics.Color.HSVToColor(curHsv)) }
+    val curLong = remember(curColor) { curColor.toArgb().toLong() and 0xFFFFFFFFL }
+
+    OverlayDialog(
+        show = true,
+        title = "自定义颜色",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            // 预览
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(curColor)
+                    .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    String.format("#%06X", curLong and 0xFFFFFF),
+                    color = if (isLight(curLong)) Color.Black else Color.White,
+                    fontSize = 14.sp,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            // 饱和度/明暗方块
+            SaturationValueBox(
+                hue = curHsv[0],
+                sat = curHsv[1],
+                value = curHsv[2],
+                modifier = Modifier.fillMaxWidth().height(140.dp),
+            ) { s, v ->
+                curHsv = floatArrayOf(curHsv[0], s, v)
+            }
+            Spacer(Modifier.height(10.dp))
+            // 色相条
+            HueBar(hue = curHsv[0], modifier = Modifier.fillMaxWidth().height(24.dp)) { hue ->
+                curHsv = floatArrayOf(hue, curHsv[1], curHsv[2])
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = rememberColor, onCheckedChange = { rememberColor = it })
+                Spacer(Modifier.width(10.dp))
+                Text("记住这个颜色", fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "使用",
+                    onClick = { onConfirm(curLong, rememberColor) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** HSV 饱和度(S 横)×明度(V 纵) 选择方块 */
+@Composable
+private fun SaturationValueBox(
+    hue: Float,
+    sat: Float,
+    value: Float,
+    modifier: Modifier = Modifier,
+    onChange: (s: Float, v: Float) -> Unit,
+) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f))))
+            .background(
+                androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.White, Color.Transparent))
+            )
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
+            )
+            .onSizeChanged { boxSize = it }
+            .pointerInput(Unit) {
+                detectTapGestures { off ->
+                    if (boxSize.width > 0 && boxSize.height > 0) {
+                        onChange(
+                            (off.x / boxSize.width).coerceIn(0f, 1f),
+                            (off.y / boxSize.height).coerceIn(0f, 1f),
+                        )
+                    }
+                }
+            },
+    ) {
+        // 指示点
+        if (boxSize.width > 0) {
+            val cx = sat * boxSize.width
+            val cy = value * boxSize.height
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .offset { androidx.compose.ui.unit.IntOffset((cx - 20.dp.toPx() / 2).toInt(), (cy - 20.dp.toPx() / 2).toInt()) }
+                    .border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape)
+                    .background(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))), androidx.compose.foundation.shape.CircleShape),
+            )
+        }
+    }
+}
+
+/** 色相条 */
+@Composable
+private fun HueBar(hue: Float, modifier: Modifier = Modifier, onChange: (hue: Float) -> Unit) {
+    var w by remember { mutableStateOf(0) }
+    val hueColors = remember {
+        (0..360 step 60).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
+    }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(hueColors))
+            .onSizeChanged { w = it.width }
+            .pointerInput(Unit) {
+                detectTapGestures { off ->
+                    if (w > 0) onChange((off.x / w).coerceIn(0f, 1f) * 360f)
+                }
+            },
+    ) {
+        if (w > 0) {
+            Box(
+                Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset(((hue / 360f) * w - 4.dp.toPx()).toInt(), 0) }
+                    .width(8.dp).fillMaxHeight()
+                    .background(Color.White, RoundedCornerShape(4.dp)),
+            )
+        }
     }
 }
 

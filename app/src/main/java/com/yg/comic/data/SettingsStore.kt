@@ -59,6 +59,8 @@ class SettingsStore(private val context: Context) {
         val NOVEL_WEIGHT = stringPreferencesKey("novel_weight")
         val NOVEL_VARIANT = stringPreferencesKey("novel_variant")
         val NOVEL_TEXT_COLOR = longPreferencesKey("novel_text_color")
+        val NOVEL_RECENT_BG = stringPreferencesKey("novel_recent_bg")
+        val NOVEL_RECENT_TEXT = stringPreferencesKey("novel_recent_text")
         val NOVEL_ANIMATION = stringPreferencesKey("novel_animation")
         val NOVEL_BG_IMAGE = stringPreferencesKey("novel_bg_image")
         val NOVEL_BG_IMAGE_ALPHA = floatPreferencesKey("novel_bg_image_alpha")
@@ -273,6 +275,25 @@ class SettingsStore(private val context: Context) {
         it[Keys.NOVEL_TEXT_COLOR] = text
     }
     suspend fun setNovelAnimation(v: PageAnimation) = context.dataStore.edit { it[Keys.NOVEL_ANIMATION] = v.name }
+
+    // 最近用过的自定义底色 / 文字色（逗号分隔 ARGB long，最多 8 个，最近在前）
+    val novelRecentBg: Flow<List<Long>> = context.dataStore.data.map { p ->
+        (p[Keys.NOVEL_RECENT_BG] ?: "").split(',').mapNotNull { it.trim().toLongOrNull() }.take(8)
+    }
+    val novelRecentText: Flow<List<Long>> = context.dataStore.data.map { p ->
+        (p[Keys.NOVEL_RECENT_TEXT] ?: "").split(',').mapNotNull { it.trim().toLongOrNull() }.take(8)
+    }
+    private fun prependRecent(existing: String?, color: Long): String {
+        val cur = (existing ?: "").split(',').mapNotNull { it.trim().toLongOrNull() }
+        val merged = (listOf(color) + cur.filter { it != color }).take(8)
+        return merged.joinToString(",")
+    }
+    suspend fun addNovelRecentBg(color: Long) = context.dataStore.edit {
+        it[Keys.NOVEL_RECENT_BG] = prependRecent(it[Keys.NOVEL_RECENT_BG], color)
+    }
+    suspend fun addNovelRecentText(color: Long) = context.dataStore.edit {
+        it[Keys.NOVEL_RECENT_TEXT] = prependRecent(it[Keys.NOVEL_RECENT_TEXT], color)
+    }
 
     val filter: Flow<String> = context.dataStore.data.map { it[Keys.FILTER] ?: "全部" }
     suspend fun setFilter(v: String) = context.dataStore.edit { it[Keys.FILTER] = v }
