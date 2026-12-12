@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -409,13 +410,17 @@ private fun NovelReaderContent(
     // 移植自 novel-sound 的整段排版引擎：整段排版成行、分页只按行切片、渲染整段裁剪窗口。
     val gapPx = paraSpacingPx.toInt().coerceAtLeast(0)
     val traditional = ns.variant == ChineseVariant.TRADITIONAL
-    val layoutSpec = remember(usableWidthPx, usableHeightPx, paraSpacingPx, ns.indentFirstLine) {
+    val layoutSpec = remember(usableWidthPx, usableHeightPx, paraSpacingPx, ns.indentFirstLine, ns.fontSize, ns.lineHeightMul) {
+        // 尾部行高补偿：Trim.None + Center 下每段底部含约半行 leading，从段间空隙里减掉，
+        // 使段距=0 时两段几乎贴死（用户要求"0 两段紧贴"）。
+        val trailingLeadPx = with(density) { (ns.fontSize * (ns.lineHeightMul - 1f) / 2f).dp.toPx() }
         ReaderLayoutSpec(
             width = usableWidthPx,
             pageHeight = usableHeightPx,
             paragraphSpacing = paraSpacingPx,
             firstLineIndent = ns.indentFirstLine,
             justifyText = true,
+            trailingLead = trailingLeadPx,
         )
     }
     // measure/render 同源：测量回调用真实 TextMeasurer，样式与文本变换跟渲染端 PageText 完全一致，
@@ -1466,7 +1471,8 @@ private fun ScrollParagraphList(
             fontSize = ns.fontSize.sp, lineHeight = (ns.fontSize * ns.lineHeightMul).sp,
             lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
                 alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
-                trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
+                // 连续滚动：裁掉每段首/末行多余行高，段距=0 时两段几乎贴死
+                trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
             ),
             letterSpacing = ns.letterSpacing.sp, textAlign = TextAlign.Justify, color = textColor,
         )
@@ -1620,7 +1626,7 @@ private fun PageText(
     val density = LocalDensity.current
     val traditional = ns.variant == ChineseVariant.TRADITIONAL
     val imgRegex = remember { Regex("""(<img\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)["']?[^>]*>)|(!\[[^\]]*\]\(([^)]+)\))""", RegexOption.IGNORE_CASE) }
-    val baseStyle = remember(ns.font, ns.fontWeight, ns.fontSize, ns.lineHeightMul, ns.letterSpacing) {
+    val baseStyle = remember(ns.font, ns.fontWeight, ns.fontSize, ns.lineHeightMul, ns.letterSpacing, textColor) {
         TextStyle(
             fontFamily = fontFamily, fontWeight = fontWeight,
             fontSize = ns.fontSize.sp, lineHeight = (ns.fontSize * ns.lineHeightMul).sp,
@@ -2042,6 +2048,7 @@ private fun NovelSettingsScreen(
                                 modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 6.dp),
                             )
                             val currentTheme = NovelThemes.match(ns.textColor, ns.background)
+                            val customThemes by store.novelCustomThemes.collectAsState(initial = emptyList())
                             androidx.compose.foundation.layout.FlowRow(
                                 Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2069,6 +2076,68 @@ private fun NovelSettingsScreen(
                                     ) {
                                         Text(theme.name, color = Color(theme.textColor), fontSize = 11.sp, maxLines = 1)
                                     }
+                                }
+                                // 用户自定义预设：点击套用，长按删除
+                                customThemes.forEach { (tc, bg) ->
+                                    val selected = (tc and 0xFFFFFFFFL) == (ns.textColor and 0xFFFFFFFFL) &&
+                                        (bg and 0xFFFFFFFFL) == (ns.background and 0xFFFFFFFFL)
+                                    var delConfirm by remember { mutableStateOf(false) }
+                                    Box(
+                                        Modifier
+                                            .size(64.dp, 44.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .then(
+                                                if (selected) Modifier.border(
+                                                    2.dp, MiuixTheme.colorScheme.primary, RoundedCornerShape(14.dp),
+                                                ) else Modifier.border(
+                                                    1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                                    RoundedCornerShape(14.dp),
+                                                )
+                                            )
+                                            .background(Color(bg))
+                                            .combinedClickable(
+                                                onClick = { apply(ns.copy(background = bg, textColor = tc)) },
+                                                onLongClick = { delConfirm = true },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("自定义", color = Color(tc), fontSize = 11.sp, maxLines = 1)
+                                    }
+                                    if (delConfirm) {
+                                        OverlayDialog(
+                                            show = true,
+                                            title = "删除这个预设？",
+                                            onDismissRequest = { delConfirm = false },
+                                        ) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                TextButton(text = "取消", onClick = { delConfirm = false }, modifier = Modifier.weight(1f))
+                                                TextButton(
+                                                    text = "删除",
+                                                    onClick = {
+                                                        scope.launch { store.removeNovelCustomTheme(tc, bg) }
+                                                        delConfirm = false
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                // ＋ 保存当前配色为预设
+                                Box(
+                                    Modifier
+                                        .size(64.dp, 44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            scope.launch { store.addNovelCustomTheme(ns.textColor, ns.background) }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Add, contentDescription = "保存当前配色为预设",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(22.dp),
+                                    )
                                 }
                             }
                         }
@@ -2100,8 +2169,6 @@ private fun NovelSettingsScreen(
                                 if (keep) scope.launch { store.addNovelRecentText(picked) }
                             }
                             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                            HexColorRow("自定义底色", ns.background) { apply(ns.copy(background = it)) }
-                            HexColorRow("自定义文字色", ns.textColor) { apply(ns.copy(textColor = it)) }
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2138,12 +2205,12 @@ private fun NovelSettingsScreen(
                 // ===== 排版 =====
                 1 -> Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Column {
-                        NumSlider("字号", ns.fontSize, 12f..72f, { "${it.toInt()}" }) { apply(ns.copy(fontSize = it)) }
-                        NumSlider("行距", ns.lineHeightMul, 1.0f..4.0f, { String.format("%.1f", it) }) { apply(ns.copy(lineHeightMul = it)) }
-                        NumSlider("字距", ns.letterSpacing, 0f..12f, { String.format("%.1f", it) }) { apply(ns.copy(letterSpacing = it)) }
-                        NumSlider("段距", ns.paragraphSpacing, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(paragraphSpacing = it)) }
-                        NumSlider("左右边距", ns.sideMargin, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(sideMargin = it)) }
-                        NumSlider("上下边距", ns.verticalMargin, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(verticalMargin = it)) }
+                        NumSlider("字号", ns.fontSize, 12f..96f, { "${it.toInt()}" }) { apply(ns.copy(fontSize = it)) }
+                        NumSlider("行距", ns.lineHeightMul, 1.0f..5.0f, { String.format("%.1f", it) }) { apply(ns.copy(lineHeightMul = it)) }
+                        NumSlider("字距", ns.letterSpacing, 0f..20f, { String.format("%.1f", it) }) { apply(ns.copy(letterSpacing = it)) }
+                        NumSlider("段距", ns.paragraphSpacing, 0f..120f, { "${it.toInt()}" }) { apply(ns.copy(paragraphSpacing = it)) }
+                        NumSlider("左右边距", ns.sideMargin, 0f..120f, { "${it.toInt()}" }) { apply(ns.copy(sideMargin = it)) }
+                        NumSlider("上下边距", ns.verticalMargin, 0f..120f, { "${it.toInt()}" }) { apply(ns.copy(verticalMargin = it)) }
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         SwitchRow("首行缩进", ns.indentFirstLine) { apply(ns.copy(indentFirstLine = it)) }
                         SwitchRow("自动分段", ns.autoParagraph) { apply(ns.copy(autoParagraph = it)) }
@@ -2291,8 +2358,8 @@ private fun isLight(argb: Long): Boolean {
 }
 
 /**
- * 调色盘一行：预设色卡 + 最近用过的自定义色 + 「自定义」打开取色盘。
- * 点色卡立即生效；自定义取色盘里可勾选「记住这个颜色」存进最近。
+ * 颜色一行（清爽版）：左标签，右侧当前色大色块 + 十六进制。
+ * 点色块直接弹调色盘；调色盘里下方才放预设色 / 最近色，界面不再堆一堆色卡。
  */
 @Composable
 private fun ColorPaletteRow(
@@ -2304,51 +2371,33 @@ private fun ColorPaletteRow(
     onPick: (color: Long, remember: Boolean) -> Unit,
 ) {
     var showPicker by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
-            Spacer(Modifier.weight(1f))
-            Text(
-                String.format("#%06X", value and 0xFFFFFF),
-                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        androidx.compose.foundation.layout.FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            presets.forEach { c ->
-                ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == (value and 0xFFFFFFFFL)) { onPick(c, false) }
-            }
-            if (recents.isNotEmpty()) {
-                recents.forEach { c ->
-                    ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == (value and 0xFFFFFFFFL)) { onPick(c, false) }
-                }
-            }
-            // 自定义取色入口：渐变小圆 + 加号
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(
-                        androidx.compose.ui.graphics.Brush.linearGradient(
-                            listOf(Color(0xFFFF6B6B), Color(0xFFFFD93D), Color(0xFF6BCB77), Color(0xFF4D96FF))
-                        )
-                    )
-                    .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.15f), RoundedCornerShape(9.dp))
-                    .clickable { showPicker = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "自定义取色", tint = Color.White, modifier = Modifier.size(18.dp))
-            }
-        }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
+        Spacer(Modifier.weight(1f))
+        Text(
+            String.format("#%06X", value and 0xFFFFFF),
+            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(Modifier.width(10.dp))
+        // 当前色大色块：点击开调色盘
+        Box(
+            Modifier
+                .size(52.dp, 32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Color(value))
+                .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(9.dp))
+                .clickable { showPicker = true },
+        )
     }
     if (showPicker) {
         ColorPickerDialog(
             initial = value,
+            presets = presets,
+            recents = recents,
             onDismiss = { showPicker = false },
         ) { picked, remember ->
             onPick(picked, remember)
@@ -2358,12 +2407,14 @@ private fun ColorPaletteRow(
 }
 
 /**
- * 自定义取色盘：色相条 + 饱和度/明暗方块 + 实时预览 + 「记住」开关。
+ * 自定义取色盘：色相条 + 饱和度/明暗方块 + 实时预览 + 预设色行 + 最近色行 + 「记住」开关。
  * 用 HSV 模型画，拖动/点击实时取色。
  */
 @Composable
 private fun ColorPickerDialog(
     initial: Long,
+    presets: List<Long>,
+    recents: List<Long>,
     onDismiss: () -> Unit,
     onConfirm: (color: Long, remember: Boolean) -> Unit,
 ) {
@@ -2413,6 +2464,41 @@ private fun ColorPickerDialog(
             // 色相条
             HueBar(hue = curHsv[0], modifier = Modifier.fillMaxWidth().height(24.dp)) { hue ->
                 curHsv = floatArrayOf(hue, curHsv[1], curHsv[2])
+            }
+            Spacer(Modifier.height(12.dp))
+            // 预设色行（点击直接把取色盘切到该色）
+            Text("预设色", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Spacer(Modifier.height(6.dp))
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.forEach { c ->
+                    ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == curLong) {
+                        val h = FloatArray(3)
+                        android.graphics.Color.colorToHSV(c.toInt(), h)
+                        curHsv = floatArrayOf(h[0], h[1], h[2])
+                    }
+                }
+            }
+            if (recents.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("最近使用", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    recents.forEach { c ->
+                        ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == curLong) {
+                            val h = FloatArray(3)
+                            android.graphics.Color.colorToHSV(c.toInt(), h)
+                            curHsv = floatArrayOf(h[0], h[1], h[2])
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -61,6 +61,7 @@ class SettingsStore(private val context: Context) {
         val NOVEL_TEXT_COLOR = longPreferencesKey("novel_text_color")
         val NOVEL_RECENT_BG = stringPreferencesKey("novel_recent_bg")
         val NOVEL_RECENT_TEXT = stringPreferencesKey("novel_recent_text")
+        val NOVEL_CUSTOM_THEMES = stringPreferencesKey("novel_custom_themes")
         val NOVEL_ANIMATION = stringPreferencesKey("novel_animation")
         val NOVEL_BG_IMAGE = stringPreferencesKey("novel_bg_image")
         val NOVEL_BG_IMAGE_ALPHA = floatPreferencesKey("novel_bg_image_alpha")
@@ -293,6 +294,29 @@ class SettingsStore(private val context: Context) {
     }
     suspend fun addNovelRecentText(color: Long) = context.dataStore.edit {
         it[Keys.NOVEL_RECENT_TEXT] = prependRecent(it[Keys.NOVEL_RECENT_TEXT], color)
+    }
+
+    // 自定义主题预设：每项 "textColor:bgColor"（各为 ARGB long），; 分隔
+    val novelCustomThemes: Flow<List<Pair<Long, Long>>> = context.dataStore.data.map { p ->
+        (p[Keys.NOVEL_CUSTOM_THEMES] ?: "").split(';').mapNotNull { seg ->
+            val parts = seg.trim().split(':')
+            if (parts.size == 2) {
+                val t = parts[0].trim().toLongOrNull()
+                val b = parts[1].trim().toLongOrNull()
+                if (t != null && b != null) t to b else null
+            } else null
+        }
+    }
+    suspend fun addNovelCustomTheme(text: Long, bg: Long) = context.dataStore.edit {
+        val cur = (it[Keys.NOVEL_CUSTOM_THEMES] ?: "").split(';').filter { s -> s.isNotBlank() }
+        val entry = "$text:$bg"
+        val merged = (listOf(entry) + cur.filter { s -> s != entry }).take(12)
+        it[Keys.NOVEL_CUSTOM_THEMES] = merged.joinToString(";")
+    }
+    suspend fun removeNovelCustomTheme(text: Long, bg: Long) = context.dataStore.edit {
+        val cur = (it[Keys.NOVEL_CUSTOM_THEMES] ?: "").split(';').filter { s -> s.isNotBlank() }
+        val entry = "$text:$bg"
+        it[Keys.NOVEL_CUSTOM_THEMES] = cur.filter { s -> s != entry }.joinToString(";")
     }
 
     val filter: Flow<String> = context.dataStore.data.map { it[Keys.FILTER] ?: "全部" }

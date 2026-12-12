@@ -135,7 +135,8 @@ class ReaderChapterLayout(
                 // 空标题既不占文本也不占前导换行（原实现：block.isTitle && text.isEmpty ? 0 : 1）。
                 offset += text.length + if (isTitle && text.isEmpty()) 0 else 1
                 if (block.lines.isNotEmpty()) {
-                    top += block.height + spec.paragraphSpacing
+                    // 段间空隙 = 段距 - 尾部行高补偿。段距=0 且 trailingLead 到位时两段几乎贴死。
+                    top += block.height + spec.paragraphSpacing - spec.trailingLead
                 }
             }
             val pages = paginate(blocks, spec)
@@ -320,4 +321,7 @@ data class ReaderLayoutSpec(
     val firstLineIndent: Boolean,
     val justifyText: Boolean = true,
     val titleAlign: TextAlign = TextAlign.Start,
+    // 段间需抵消的尾部行高（Trim.None 下每段 Text 底部含的半行 leading）。
+    // 用它把「段距=0」压到两段几乎贴死；正值减少段间空隙，可大于 paragraphSpacing 形成负间距。
+    val trailingLead: Float = 0f,
 )
