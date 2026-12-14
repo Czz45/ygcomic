@@ -76,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.engine.ReaderChapterLayout
+import com.yg.comic.engine.ReaderCharBox
 import com.yg.comic.engine.ReaderLayoutSpec
 import com.yg.comic.engine.ChineseVariant as VariantEngine
 import com.yg.comic.engine.NovelFontResolver
@@ -167,6 +168,9 @@ fun NovelReaderScreen(
     // 根容器固定不透明黑底（和漫画一致、不随设置变，杜绝浅色 Scaffold 透出的白和深灰→白突变），
     // 它在共享节点之外、不进 overlay，不会盖住飞行中的封面。
     val reveal = remember { Animatable(0f) }
+    // 选字坐标预热状态：每打开一本新书重置为 false（首屏先出正文，charBoxes 后台补）。
+    // 用快照状态而非 remember：NovelReaderContent 内的 warm-up LaunchedEffect 要能翻到 true。
+    LaunchedEffect(bookId) { _NovelSelWarmUp.value = false }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(200)
         reveal.animateTo(1f, animationSpec = tween(200))
@@ -461,30 +465,68 @@ private fun NovelReaderContent(
     LaunchedEffect(vm, currentChapterIndex) {
         vm.onChapterShown(currentChapterIndex)
     }
-    // 当前章分页（仅这一章，秒出）
-    val pages: List<NovelPage> = remember(rawText, chapters, currentChapterIndex, layoutSpec, measureBlock) {
-        if (!settingsLoaded || rawText.isBlank() || chapters.isEmpty()) emptyList()
+    // 当前章分页（仅这一章，秒出）。
+    // ★性能关键：key 收敛到「当前章原文」而不是整本 rawText/chapters。
+    // 否则每预抓完一批（rebuildNetRaw 改 _chapters）都会让当前章整章重排，翻章/预加载时白卡。
+    // 现在只有「当前这一章文本」变（首次加载到正文、切到本章）才重排，其余章节写入一概不触发。
+    val currentChapterRaw: String = if (settingsLoaded && rawText.isNotBlank() && chapters.isNotEmpty() &&
+        currentChapterIndex in chapters.indices
+    ) TxtLive.chapterText(rawText, chapters[currentChapterIndex]) else ""
+    // 选字预热开关作为 key：首屏先出正文（charBoxes 空），预热完成后置 true → 本 remember 重算，
+    // 走 warmed 路径正常建 charBoxes（或直接命中缓存），页面用精确坐标重建一次。
+    val selWarmedForPages by _NovelSelWarmUp
+    val pages: List<NovelPage> = remember(currentChapterRaw, currentChapterIndex, layoutSpec, measureBlock, selWarmedForPages) {
+        if (currentChapterRaw.isBlank() || chapters.isEmpty()) emptyList()
         else {
-            val ch = chapters[currentChapterIndex.coerceIn(0, chapters.size - 1)]
-            paginateChapterLaidOut(
-                TxtLive.chapterText(rawText, ch), currentChapterIndex, ch.title,
+            // 页级 LRU 缓存：同一章 + 同一排版（宽高/字号/行距/字距/段距/缩进）算过一次就直接复用。
+            // 典型命中场景：翻回刚看过的章、切到设置改完又切回来、预加载导致当前章文本重来但排版没变。
+            // 排版结果（List<NovelPage>）是纯数据，可安全常驻内存。
+            val layoutKey = "${layoutSpec.width}|${layoutSpec.pageHeight}|${layoutSpec.paragraphSpacing}|" +
+                "${layoutSpec.firstLineIndent}|${layoutSpec.trailingLead}|${traditional}"
+            val cacheKey = "$currentChapterIndex|$layoutKey|${currentChapterRaw.hashCode()}"
+            NovelPageCache.get(cacheKey)?.let { return@remember it }
+            val ch = chapters.getOrNull(currentChapterIndex)
+            // 首屏冷启动：先不建 charBoxes（正文先出来，避免逐字 getBoundingBox 卡打开动画）。
+            // 预热已完成（_NovelSelWarmUp=true）时正常构建；warm-up 会补建并触发本 remember 重算。
+            val warm = _NovelSelWarmUp.value
+            ReaderChapterLayout.charBoxesEnabled = warm
+            val computed = paginateChapterLaidOut(
+                currentChapterRaw, currentChapterIndex, ch?.title ?: "",
                 layoutSpec, measureBlock,
                 { raw, ind -> novelDisplay(raw, ind, traditional) },
             )
+            if (warm) NovelPageCache.put(cacheKey, computed)
+            computed
         }
     }
 
     if (!loaded || pages.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (!loaded) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    if (netStatus.isNotBlank()) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(netStatus, color = textColor, textAlign = TextAlign.Center)
-                    }
+        // 骨架屏：正文/分页还没就绪时，先用几行与正文同排版的灰色占位条顶着，
+        // 视觉上"立刻有内容"，不再是一颗黑底转圈空等（用户反馈的"黑圈加载界面"）。
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
+            if (!loaded || pages.isEmpty()) {
+                ReaderSkeleton(
+                    textColor = textColor,
+                    sideMarginDp = ns.sideMargin,
+                    topMarginDp = ns.verticalMargin,
+                    fontSize = ns.fontSize,
+                    lineHeightMul = ns.lineHeightMul,
+                )
+                if (!loaded && netStatus.isNotBlank()) {
+                    // 加载状态（缓冲 N 章…）压在骨架底部，不挡正文观感。
+                    Text(
+                        netStatus, color = textColor.copy(alpha = 0.7f), fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+                    )
                 }
-            } else Text(netStatus.ifBlank { "这本书没有可显示的文本" }, color = textColor, textAlign = TextAlign.Center)
+                if (loaded && pages.isEmpty() && netStatus.isBlank()) {
+                    Text(
+                        "这本书没有可显示的文本", color = textColor, textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+            }
         }
         return
     }
@@ -524,24 +566,34 @@ private fun NovelReaderContent(
         }
         p
     }
-    // 滚动模式的段落块数量（标题段 + 正文段）。用于把「页号」与「段落索引」互相换算，
-    // 保证翻页/滚动两种模式共用同一份进度语义（都存「章内页号」），跨模式恢复不会串位。
+    // 滚动模式的段落块（标题段 + 正文段）。每段带「章内字符起始偏移」，用于与翻页模式共用
+    // 同一份进度语义（存章内字符偏移），恢复时精确落段，不再靠页号↔段号比例换算（会取整漂移到章首）。
     val scrollBlocks = remember(rawText, chapters, currentChapterIndex) {
         if (settingsLoaded && rawText.isNotBlank() && chapters.isNotEmpty()) {
             val ch = chapters[currentChapterIndex.coerceIn(0, chapters.size - 1)]
-            val paras = TxtLive.toParagraphs(TxtLive.chapterText(rawText, ch), autoPara = true)
+            val chText = TxtLive.chapterText(rawText, ch)
+            val paras = TxtLive.toParagraphs(chText, autoPara = true)
             val tNorm = ch.title.replace("\u3000", " ").trim()
             val firstNorm = paras.firstOrNull()?.replace("\u3000", " ")?.trim()
-            val body = if (firstNorm != null && (firstNorm == tNorm || (tNorm.isNotEmpty() && firstNorm.contains(tNorm))))
-                paras.drop(1) else paras
-            buildList<Pair<String, Boolean>> {
-                if (ch.title.isNotBlank()) add(ch.title to true)
-                body.forEach { add(it to false) }
+            val dropFirst = firstNorm != null && (firstNorm == tNorm || (tNorm.isNotEmpty() && firstNorm.contains(tNorm)))
+            // 逐段累计字符偏移：正文段从 chText 里顺序找位置。标题段偏移记 0。
+            val out = ArrayList<Pair<String, Boolean>>()
+            val starts = ArrayList<Int>()
+            if (ch.title.isNotBlank()) { out.add(ch.title to true); starts.add(0) }
+            var cursor = 0
+            paras.forEachIndexed { i, para ->
+                if (dropFirst && i == 0) { cursor = chText.indexOf(para, cursor).let { if (it < 0) cursor else it + para.length }; return@forEachIndexed }
+                val idx = chText.indexOf(para, cursor)
+                val start = if (idx >= 0) idx else cursor
+                out.add(para to false); starts.add(start)
+                cursor = start + para.length
             }
-        } else emptyList()
+            out to starts
+        } else emptyList<Pair<String, Boolean>>() to emptyList<Int>()
     }
-    val scrollCount = scrollBlocks.size
-    // 页号 ↔ 段落索引 的比例换算（两端口径统一，端点夹紧）。
+    val scrollCount = scrollBlocks.first.size
+    val scrollBlockStarts = scrollBlocks.second
+    // 页号 ↔ 段落索引 的粗换算（仅用于朗读等非精确场景/兜底；进度恢复与保存走字符偏移，不经此换算）。
     fun pageToPara(page: Int): Int {
         if (scrollCount <= 0) return 0
         val n = pages.size.coerceAtLeast(1)
@@ -552,18 +604,33 @@ private fun NovelReaderContent(
         if (scrollCount <= 1 || n <= 1) return 0
         return ((para.toFloat() / (scrollCount - 1)) * (n - 1)).toInt().coerceIn(0, n - 1)
     }
+    // 字符偏移 → 滚动段落索引（最后一个 start <= off 的段），供滚动模式精确复原。
+    fun offsetToPara(off: Int): Int {
+        if (scrollBlockStarts.isEmpty()) return 0
+        var idx = 0
+        for (i in scrollBlockStarts.indices) {
+            if (scrollBlockStarts[i] <= off) idx = i else break
+        }
+        return idx
+    }
     // 无缝跨章：pager 里在「当前章所有页」之后拼上「下一章第 0 页」作为额外一页。
     // 用户滑过最后一页即直接看到下一章正文（无提示界面），再触发切章重置到新章第 0 页——视觉连续。
     // 翻章方向（chapterStep）在上方随反序状态定义；下一章走「最近的可读章」，卷标题不占落点。
     val nextChapterFirstPage: NovelPage? = remember(pages, currentChapterIndex, chapterStep, chapterCount, chapterVolumes, layoutSpec, measureBlock) {
         val nextIdx = vm.nextReadableChapter(currentChapterIndex, chapterStep)
-        if (nextIdx >= 0) {
+        if (nextIdx >= 0 && nextIdx in chapters.indices) {
             val nch = chapters[nextIdx]
-            paginateChapterLaidOut(
-                TxtLive.chapterText(rawText, nch), nextIdx, nch.title,
+            // 复用页级缓存：下一章整章排过一次就不再重排（只取首屏，命中缓存则零成本）。
+            val nextRaw = TxtLive.chapterText(rawText, nch)
+            val layoutKey = "${layoutSpec.width}|${layoutSpec.pageHeight}|${layoutSpec.paragraphSpacing}|" +
+                "${layoutSpec.firstLineIndent}|${layoutSpec.trailingLead}|${traditional}"
+            val cacheKey = "$nextIdx|$layoutKey|${nextRaw.hashCode()}"
+            val full = NovelPageCache.get(cacheKey) ?: paginateChapterLaidOut(
+                nextRaw, nextIdx, nch.title,
                 layoutSpec, measureBlock,
                 { raw, ind -> novelDisplay(raw, ind, traditional) },
-            ).firstOrNull()
+            ).also { NovelPageCache.put(cacheKey, it) }
+            full.firstOrNull()
         } else null
     }
     // 渲染序列：当前章所有页 + （可选）下一章首屏
@@ -572,26 +639,74 @@ private fun NovelReaderContent(
     }
     // switchEpoch 作为 key：换源后即使页数和旧源相同也重建 pager/list 状态，避免停在旧页看起来"没换源"。
     val pagerState: PagerState = remember(displayPages.size, switchEpoch) { PagerState(currentPage = initialPage.coerceIn(0, (displayPages.size - 1).coerceAtLeast(0))) { displayPages.size } }
-    val listState: LazyListState = remember(pages, scrollCount, switchEpoch) { LazyListState(firstVisibleItemIndex = pageToPara(initialPage)) }
+    // 滚动模式初始段：用字符偏移(restoreOffset)精确落段，而不是页号↔段号比例换算（会取整漂回章首）。
+    val initialPara = remember(restoreOffset, scrollBlockStarts) {
+        val off = restoreOffset
+        if (off != null && off > 0) offsetToPara(off) else 0
+    }
+    val listState: LazyListState = remember(scrollCount, switchEpoch) { LazyListState(firstVisibleItemIndex = initialPara) }
 
-    // 章内进度一次性恢复：pagerState/listState 的 remember key 不含 initialPage，
-    // 进度异步晚到使 initialPage 变化时 pager 不会重建、停在第0页（用户症状"每次进去都是第一个页"）。
-    // 这里在「进度 + 目录 + 分页」都就绪后主动定位一次；restoreKey 守门，避免用户后续翻页被反复拉回。
-    val restoreKey = listOf(restoreOffset, switchRestore?.token, switchRestore?.toChapter, pages.size)
+    // 章内进度一次性恢复：pagerState/listState 的 remember key 不含初始位置，
+    // 进度异步晚到使初始页/段变化时容器已建、停在第0。这里在「进度 + 目录 + 分页/段落」都就绪后主动定位一次；
+    // progressRestored 守门，避免用户后续翻页被反复拉回。
+    val restoreKey = listOf(restoreOffset, switchRestore?.token, switchRestore?.toChapter, pages.size, scrollCount)
     var progressRestored by remember(vm, switchRestore?.token) { mutableStateOf(false) }
-    LaunchedEffect(restoreKey, pages, displayPages.size) {
+    LaunchedEffect(restoreKey, pages, displayPages.size, scrollBlockStarts) {
         if (progressRestored) return@LaunchedEffect
-        if (pages.isEmpty() || restoreOffset == null) return@LaunchedEffect
-        val target = initialPage
-        android.util.Log.i("YGProgress", "restore ch=$currentChapterIndex target=$target cur=${pagerState.currentPage} restored=$progressRestored")
-        if (target > 0 && pagerState.currentPage != target) {
-            pagerState.scrollToPage(target)
-            listState.scrollToItem(pageToPara(target))
-        }
+        if (pages.isEmpty()) return@LaunchedEffect
+        if (restoreOffset == null) { progressRestored = true; return@LaunchedEffect }
+        val targetPage = initialPage
+        val targetPara = initialPara
+        android.util.Log.i("YGProgress", "restore ch=$currentChapterIndex page=$targetPage para=$targetPara off=$restoreOffset cur=${pagerState.currentPage} scrollCur=${listState.firstVisibleItemIndex}")
+        if (targetPage > 0 && pagerState.currentPage != targetPage) pagerState.scrollToPage(targetPage)
+        if (targetPara > 0 && listState.firstVisibleItemIndex != targetPara) listState.scrollToItem(targetPara)
         progressRestored = true
     }
 
     val currentPager = pagerState.currentPage.coerceIn(0, (displayPages.size - 1).coerceAtLeast(0))
+
+    // ===== 选字坐标懒预热 =====
+    // 打开阅读页首屏的卡顿主因：HorizontalPager 组合当前首屏页时，PageText 会为每个字符
+    // 建 ReaderCharBox（getBoundingBox 逐字，开销大），而且是主线程。做法：
+    //  ① 首帧正文先出来（_NovelSelWarmUp=false，charBoxes 留空，PageText 只画 Text，快）
+    //  ② 滚动一帧后启动 driver：若当前章无缓存，则延迟 260ms（让打开动画+首帧渲染走完），
+    //     逐字建 charBoxes 填进 NovelSelBoxCache（每字后 checkForCancellation 让出主线程，不冻），
+    //     完成后置 _NovelSelWarmUp=true，PageText 带 warmed key 重建一次（读缓存，瞬时）。
+    //  ③ 翻章的后续页不走此路径：进新章首帧时该章缓存已 warm，普通分支直接命中缓存。
+    // 简繁/首行缩进/字号任何影响字宽的组合都在 key 里，命中保证坐标精确。
+    val fontSizePxWarm = fontSizePx
+    val indentWarm = ns.indentFirstLine
+    LaunchedEffect(paged, currentChapterIndex, currentChapterRaw, usableWidthPx, fontSizePxWarm, indentWarm, traditional) {
+        if (!paged) return@LaunchedEffect
+        if (pages.isEmpty()) return@LaunchedEffect
+        // 让打开动画 + 首屏正文渲染先走完，再开始补建坐标，避免把卡顿挪到首帧。
+        kotlinx.coroutines.delay(260)
+        for (page in pages) {
+            val rp = page.readerPage ?: continue
+            for (frag in rp.fragments) {
+                val block = frag.block
+                val key = NovelSelBoxCache.key(
+                    chapterIndex = page.chapterIndex,
+                    blockStart = block.start,
+                    blockText = block.text,
+                    indent = block.indent,
+                    isTitle = block.isTitle,
+                    widthPx = usableWidthPx,
+                    fontSizePx = fontSizePxWarm,
+                    traditional = traditional,
+                )
+                if (NovelSelBoxCache.has(key)) continue
+                // 用与 measureBlock 完全同源的 measure 回调 + buildCharBoxes 精确复算坐标（缓存已 warm）。
+                val boxes = ReaderChapterLayout.buildCharBoxes(
+                    block, layoutSpec, measureBlock,
+                    { raw, ind -> novelDisplay(raw, ind, traditional) },
+                )
+                NovelSelBoxCache.put(key, boxes)
+                kotlinx.coroutines.yield()
+            }
+        }
+        _NovelSelWarmUp.value = true
+    }
 
     // ===== 朗读（系统 TTS）=====
     // 从整章所有页里取朗读片段（每段=一个段落 block，文本和渲染同源，高亮才对得上）
@@ -702,9 +817,14 @@ private fun NovelReaderContent(
     // 用户手势翻页结束才保存；滑到「下一章首屏」这一页则切章到下一章第0页（无缝）
     var userDragging by remember(vm) { mutableStateOf(false) }
     fun saveHere(pageInChapter: Int) {
-        // 存「章内首字符偏移」而非页号，与 legado durChapterPos 对齐：
-        // 翻页/滚动模式都先拿到页号，这里统一换算成该页首字符在章内的绝对偏移再落库。
+        // 存「章内首字符偏移」而非页号，与 legado durChapterPos 对齐。
+        // 翻页模式：取该页首字符偏移 pages[page].startOffset。
         val off = pages.getOrNull(pageInChapter.coerceIn(0, pages.lastIndex))?.startOffset ?: 0
+        vm.saveProgress(NovelPage(currentChapterIndex, "", "", off))
+    }
+    // 滚动模式专用：直接用当前首段的字符偏移落库（不经页号换算，避免漂移）。
+    fun saveScrollPara(para: Int) {
+        val off = scrollBlockStarts.getOrNull(para.coerceIn(0, (scrollBlockStarts.size - 1).coerceAtLeast(0))) ?: 0
         vm.saveProgress(NovelPage(currentChapterIndex, "", "", off))
     }
     LaunchedEffect(pagerState) {
@@ -729,7 +849,7 @@ private fun NovelReaderContent(
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }.collect { (scrolling, para) ->
             if (scrolling) userDragging = true
-            else if (userDragging) { userDragging = false; saveHere(paraToPage(para)) }
+            else if (userDragging) { userDragging = false; saveScrollPara(para) }
         }
     }
 
@@ -737,8 +857,11 @@ private fun NovelReaderContent(
     // 或者刚进来没滑动就退出，这一次阅读压根不会落库。这里在离开阅读页、退到后台各补存一次，
     // 保证最后一次位置一定进库，重开能回到原处。
     fun saveCurrentPosition() {
-        val idx = if (paged) pagerState.currentPage else paraToPage(listState.firstVisibleItemIndex)
-        saveHere(idx.coerceIn(0, pages.lastIndex.coerceAtLeast(0)))
+        if (paged) {
+            saveHere(pagerState.currentPage.coerceIn(0, pages.lastIndex.coerceAtLeast(0)))
+        } else {
+            saveScrollPara(listState.firstVisibleItemIndex)
+        }
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, pages, currentChapterIndex) {
@@ -896,7 +1019,7 @@ private fun NovelReaderContent(
             // 滚动模式：整章连续段落（不按页切），与翻页模式共用同一套版心取整居中 + 段落样式，
             // 段间用段落间距，容器用「上下边距 + 左右对称边距」。连续滚动无页缝、长篇不会整章一次性测量爆内存。
             ScrollParagraphList(
-                blocks = scrollBlocks,
+                blocks = scrollBlocks.first,
                 ns = ns, textColor = textColor, fontFamily = fontFamily, fontWeight = fontWeight,
                 usableWidthPx = usableWidthPx,
                 paraSpacingPx = paraSpacingPx,
@@ -1376,6 +1499,51 @@ private fun paginateChapterLaidOut(
     }
 }
 
+/**
+ * 骨架屏：正文/分页未就绪时的占位。用与正文一致的字号/行高/边距，排若干行长短不一的灰色圆角条，
+ * 视觉上像"已经有一页字"而非空等。不做动画，避免转圈抢注意力。
+ */
+@Composable
+private fun ReaderSkeleton(
+    textColor: Color,
+    sideMarginDp: Float,
+    topMarginDp: Float,
+    fontSize: Float,
+    lineHeightMul: Float,
+) {
+    val barColor = textColor.copy(alpha = 0.10f)
+    val lineH = (fontSize * lineHeightMul.coerceIn(1.0f, 4.5f)).dp
+    // 每"段"的行宽比例（模拟自然段），末行短一截。
+    val paras = listOf(
+        listOf(1f, 1f, 1f, 0.9f, 0.6f),
+        listOf(1f, 1f, 0.95f, 0.5f),
+        listOf(1f, 1f, 1f, 1f, 0.85f, 0.4f),
+        listOf(1f, 1f, 0.7f),
+        listOf(1f, 1f, 1f, 0.55f),
+        listOf(1f, 1f, 1f, 0.9f, 0.35f),
+    )
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = sideMarginDp.dp, vertical = topMarginDp.dp),
+    ) {
+        // 标题占位：略粗一点、短一些。
+        Box(
+            Modifier.padding(bottom = (lineH * 1.4f)).fillMaxWidth(0.42f)
+                .height((fontSize * 1.35f).dp)
+                .clip(RoundedCornerShape(4.dp)).background(barColor.copy(alpha = 0.16f)),
+        )
+        paras.forEach { para ->
+            para.forEach { frac ->
+                Box(
+                    Modifier.padding(bottom = (lineH * 0.5f)).fillMaxWidth(frac.coerceAtLeast(0.05f))
+                        .height((fontSize * 0.82f).dp)
+                        .clip(RoundedCornerShape(3.dp)).background(barColor),
+                )
+            }
+            Spacer(Modifier.height(lineH * 0.7f))
+        }
+    }
+}
+
 /** 版底信息栏：左侧章节/页码/进度，右侧电量。左右边距与正文一致。 */
 @Composable
 private fun ChapterFooter(
@@ -1626,6 +1794,11 @@ private fun PageText(
     val density = LocalDensity.current
     val traditional = ns.variant == ChineseVariant.TRADITIONAL
     val imgRegex = remember { Regex("""(<img\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)["']?[^>]*>)|(!\[[^\]]*\]\(([^)]+)\))""", RegexOption.IGNORE_CASE) }
+    // 选字坐标层懒预热：正文首屏先画出来（纯 Text 渲染，快），选字坐标（charBoxes）留空。
+    // 首帧后发布给阅读页，_NovelSelWarmUp 在离开「打开动画+首帧」的卡顿窗口后逐字补建后台缓存，
+    // 补完后本页用缓存重建一次（几乎瞬时）。翻页的后续页不走此路径，首帧即建（不再卡）。
+    val selWarmed by _NovelSelWarmUp
+    val fontSizePx = remember(ns.fontSize) { with(density) { ns.fontSize.sp.toPx() } }
     val baseStyle = remember(ns.font, ns.fontWeight, ns.fontSize, ns.lineHeightMul, ns.letterSpacing, textColor) {
         TextStyle(
             fontFamily = fontFamily, fontWeight = fontWeight,
@@ -1651,6 +1824,26 @@ private fun PageText(
     // 用「每个 fragment 各自的裁切窗口」只显示该页行区间——ClipRect 到 fragment.height，再平移 -sourceTop。
     // 关键：必须逐 fragment 裁剪（不是靠整页容器裁切）！否则本页末段之后、属于下一页的行仍会画在本页
     // 容器底部、露出半行残影（翻页后它又是下一页首行 → 视觉「重复」，即用户报告的 bug）。
+    // 选字坐标：首屏 page.readerPage 的 charBoxes 可能为空（预热未完成），此处从 NovelSelBoxCache 取；
+    // 取到则用带坐标的读者页替换，供选字/搜索/朗读高亮；取不到则退回原页（此时选字暂不可用，正文正常）。
+    val renderReaderPage = remember(readerPage, traditional, selWarmed) {
+        val rp = readerPage
+        if (rp == null) null
+        else if (rp.fragments.isEmpty() || rp.fragments.all { it.block.charBoxes.isNotEmpty() }) rp
+        else {
+            val rebuilt = rp.fragments.map { frag ->
+                val b = frag.block
+                val boxes = if (b.text.isEmpty()) emptyList() else NovelSelBoxCache.get(
+                    NovelSelBoxCache.key(
+                        page.chapterIndex, b.start, b.text, b.indent, b.isTitle,
+                        contentWidthPx, fontSizePx, traditional,
+                    ),
+                ) ?: emptyList()
+                if (boxes.isEmpty()) frag else frag.copy(block = b.copy(charBoxes = boxes))
+            }
+            rp.copy(fragments = rebuilt)
+        }
+    }
     BoxWithConstraints(modifier.clipToBounds()) {
         val containerWidthPx = constraints.maxWidth
         // 正文排版宽度必须与实测量宽严格一致（否则行边界重排、左右边距不对称、整页偏左上）。
@@ -1672,8 +1865,8 @@ private fun PageText(
         var showMenu by remember(selPageKey) { mutableStateOf(false) }
         // 坐标同源版：选字索引直接读排版阶段存的 charBoxes，不再二次 measure。
         // 只依赖 readerPage（charBoxes/baseTop 已随排版生成）与 leftPadPx。
-        val selIndex = remember(readerPage, leftPadPx) {
-            buildSelectionIndex(readerPage, leftPadPx)
+        val selIndex = remember(readerPage, leftPadPx, selWarmed) {
+            buildSelectionIndex(renderReaderPage ?: readerPage, leftPadPx)
         }
         // 当前选中的文本（页内闭环，供手柄拖动与浮动菜单使用）。
         val selText = remember(selStart, selEnd, selIndex) {
@@ -1721,7 +1914,7 @@ private fun PageText(
                     // 朗读逐字高亮：橙色（坐标同源，按段 blockStart 匹配 charBoxes，与选字/搜索独立）
                     if (aloudPos != null) {
                         val ap = aloudPos
-                        for (frag in readerPage.fragments) {
+                        for (frag in (renderReaderPage ?: readerPage).fragments) {
                             val block = frag.block
                             if (block.start != ap.blockStart) continue
                             for (box in block.charBoxes) {
@@ -1749,7 +1942,7 @@ private fun PageText(
                     }
                 },
         ) {
-            for (frag in readerPage.fragments) {
+            for (frag in (renderReaderPage ?: readerPage).fragments) {
                 val block = frag.block
                 val shown = novelDisplay(block.text, block.indent, traditional)
                 val style = novelStyle(baseStyle, block.isTitle)
@@ -3128,4 +3321,44 @@ private fun ReaderMusicBar(
 private fun fmtMs(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(total / 60, total % 60)
+}
+
+/**
+ * 页级 LRU 缓存：按「章号 + 排版签名 + 章文本hash」缓存已排版页（List<NovelPage>，纯数据）。
+ * 目的：切回已看过的章、改设置再切回来、预加载触发当前章 remember 失效但排版未变时，直接命中不重排。
+ * 容量 8 章，够覆盖最近来回翻的窗口；每章页数据为文本级，内存开销小。
+ * 线程安全：缓存读写都在 Compose 组合线程（remember 内），简单加锁兜底以防其他线程误用。
+ */
+private object NovelPageCache {
+    private const val MAX = 8
+    private val map = object : LinkedHashMap<String, List<NovelPage>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<NovelPage>>?): Boolean = size > MAX
+    }
+    @Synchronized fun get(key: String): List<NovelPage>? = map[key]
+    @Synchronized fun put(key: String, value: List<NovelPage>) { map[key] = value }
+    @Synchronized fun clear() = map.clear()
+}
+
+/** 全局选字坐标预热开关：false = 首屏先出正文（charBoxes 为空），后台预热完成后置 true 再重建。 */
+private val _NovelSelWarmUp = androidx.compose.runtime.mutableStateOf(false)
+
+/**
+ * 选字坐标缓存：把「逐字 ReaderCharBox」按 章 + 段起点 + 段文本 + 排版参数 缓存。
+ * 首屏打开的卡顿主因是 PageText 首帧逐字 getBoundingBox；预热后翻页/重建直接命中，几乎瞬时。
+ * key 含 width/fontSize/traditional/indent/isTitle，任一排版要素变化自动失效重算。
+ */
+private object NovelSelBoxCache {
+    private const val MAX = 256
+    private val map = object : LinkedHashMap<String, List<ReaderCharBox>>(MAX, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ReaderCharBox>>?): Boolean = size > MAX
+    }
+    fun key(
+        chapterIndex: Int, blockStart: Int, blockText: String, indent: Boolean, isTitle: Boolean,
+        widthPx: Float, fontSizePx: Float, traditional: Boolean,
+    ): String = "$chapterIndex|$blockStart|${blockText.hashCode()}|$indent|$isTitle|" +
+        "${widthPx.toInt()}|${fontSizePx.toInt()}|$traditional"
+
+    @Synchronized fun has(key: String): Boolean = map.containsKey(key)
+    @Synchronized fun get(key: String): List<ReaderCharBox>? = map[key]
+    @Synchronized fun put(key: String, value: List<ReaderCharBox>) { map[key] = value }
 }

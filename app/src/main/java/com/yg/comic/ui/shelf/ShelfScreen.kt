@@ -355,6 +355,22 @@ internal fun ShelfScreen(
                             snapshotFlow { gridState.canScrollBackward }.collect { gridScrolled = it }
                         }
                     }
+                    // 首次加载归顶：进入书架时 books/collections 是异步从空填充的（WhileSubscribed 初值空）。
+                    // 数据未齐时网格建在空列表上、分多批到达会让首屏停在中途（不是顶部）。
+                    // 仅当"没有用户真实保存的滚动位置"（gridIndex==0，即首次/刚清空）时，
+                    // 在活跃层数据由空转非空那一刻强制回到顶部一次；用户后续滑动/返回恢复不受影响。
+                    val layerItemCount = when {
+                        animeOnly -> sortedAnime.size
+                        targetLayer.folderId == null -> layerCollections.size + layerBooks.size
+                        else -> layerBooks.size
+                    }
+                    if (activeLayer && vm.gridIndex == 0 && vm.gridOffset == 0) {
+                        LaunchedEffect(gridState, layerItemCount, layer.folderId) {
+                            if (layerItemCount > 0 && gridState.firstVisibleItemIndex != 0) {
+                                gridState.scrollToItem(0)
+                            }
+                        }
+                    }
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Adaptive(minSize = 116.dp),

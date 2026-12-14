@@ -98,6 +98,9 @@ class ReaderChapterLayout(
     val contentHeight: Float,
 ) {
     companion object {
+        /** 全局开关：false 时 measureBlock 跳过 charBoxes 构建（首屏先出正文，之后预热补建）。 */
+        @Volatile var charBoxesEnabled: Boolean = true
+
         /**
          * 移植自 ReaderChapterLayout.factory。
          * [measure] 由 UI 层用 TextMeasurer 实现，style/约束与渲染端严格一致（measure/render 同源）。
@@ -220,8 +223,11 @@ class ReaderChapterLayout(
             // lineIndex 用 lines 的下标 k，与 buildSelectionIndex 遍历 block.lines[li] 对齐；
             // charIndex 用 shown(显示文本)的 UTF-16 下标，与 getBoundingBox(idx) 同源。
             val shown = display(text, indent)
+            // 预热：冷启动首屏可能要求「先不建 charBoxes」（charBoxes=false），先把正文画出来，
+            // 之后由选字预热从 warm 数据补建，避免打开时逐字 getBoundingBox 卡顿。
+            val wantCharBoxes = ReaderChapterLayout.charBoxesEnabled
             val charBoxes = ArrayList<ReaderCharBox>()
-            for (k in cuts.indices) {
+            if (wantCharBoxes) for (k in cuts.indices) {
                 val row = cuts[k]
                 if (row >= result.lineCount) continue
                 val lineStart = result.getLineStart(row)
@@ -244,6 +250,60 @@ class ReaderChapterLayout(
                 index, text, start, top, result.size.height.toFloat(), align, lines, isTitle, indent,
                 charBoxes, baseTop,
             )
+        }
+
+        /**
+         * 为一章的 blocks 逐段补建 charBoxes：预热专用。
+         * 用与 measureBlock 完全相同的 measure 回调重测一次（缓存已 warm，重测成本可接受且结果精确），
+         * 按 result + cuts 严格对应行号，绝不靠字符模糊匹配。
+         * @param display 与渲染端同源的文本变换（简繁 + 首行缩进）。
+         */
+        fun buildCharBoxes(
+            block: ReaderContentBlock,
+            spec: ReaderLayoutSpec,
+            measure: (text: String, isTitle: Boolean, indent: Boolean) -> TextLayoutResult,
+            display: (raw: String, indent: Boolean) -> String,
+        ): List<ReaderCharBox> {
+            if (block.text.isEmpty()) return emptyList()
+            val indent = block.indent
+            val leading = if (indent) 2 else 0
+            val result = measure(block.text, block.isTitle, indent)
+            val shown = display(block.text, indent)
+            // 用与 measureBlock 相同的 cuts 逻辑复算可视行号。
+            val starts = ArrayList<Int>()
+            for (i in 0 until result.lineCount) {
+                starts.add((result.getLineStart(i) - leading).coerceIn(0, block.text.length))
+            }
+            if (starts.isEmpty()) return emptyList()
+            val boundaries = graphemeBoundaries(block.text)
+            val cuts = ArrayList<Int>()
+            cuts.add(0)
+            for (i in 1 until starts.size) {
+                if (starts[i] > starts[cuts.last()] && starts[i] < block.text.length && boundaries.contains(starts[i])) {
+                    cuts.add(i)
+                }
+            }
+            val boxes = ArrayList<ReaderCharBox>()
+            for (k in cuts.indices) {
+                val row = cuts[k]
+                if (row >= result.lineCount) continue
+                val lineStart = result.getLineStart(row)
+                val lineEnd = result.getLineEnd(row).coerceAtMost(shown.length)
+                for (idx in lineStart until lineEnd) {
+                    if (idx >= shown.length) break
+                    val box = result.getBoundingBox(idx)
+                    boxes.add(
+                        ReaderCharBox(
+                            charIndex = idx,
+                            charData = shown[idx].toString(),
+                            left = box.left,
+                            right = box.right.coerceAtLeast(box.left + 1f),
+                            lineIndex = k,
+                        ),
+                    )
+                }
+            }
+            return boxes
         }
 
         /** Dart `text.characters` 的等价：grapheme cluster 边界。 */
