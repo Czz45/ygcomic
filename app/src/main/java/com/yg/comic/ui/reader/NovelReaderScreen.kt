@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -62,11 +63,16 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.engine.ReaderChapterLayout
@@ -90,6 +96,8 @@ import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import com.yg.comic.ui.components.DialogActions
 import com.yg.comic.ui.components.LargeTitle
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.viewinterop.AndroidView
 import android.widget.TextView
@@ -124,7 +132,13 @@ fun NovelReaderScreen(
     vm: NovelReaderViewModel = viewModel { NovelReaderViewModel(repo, store, bookId) },
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    externalCoverExpansion: Boolean = false,
 ) {
+    if (externalCoverExpansion) {
+        // Miuix owns both the source recording and the destination content reveal.
+        NovelReaderContent(repo, store, bookId, onBack, onOpenBook, onOpenTtsSettings, vm)
+        return
+    }
     // 封面展开 container transform：sharedBounds 的 key 绑在从首帧就在的稳定共享层上，
     // 书架小封面 → 全屏这段由 Compose 的 bounds 插值自动完成。
     // 飞行期发白/发灰的根因：小说端共享层里只有「转圈/透明正文」没有实色内容，
@@ -246,10 +260,10 @@ private fun NovelReaderContent(
     val aloudPos by vm.aloudPos.collectAsState()
     val aloudPlaying by vm.aloudPlaying.collectAsState()
     val aloudPaused by vm.aloudPaused.collectAsState()
-    val aloudVoice by vm.aloudVoice.collectAsState()
-    val aloudInterruptedLabel = androidx.compose.ui.res.stringResource(com.yg.comic.R.string.aloud_interrupted)
-    val aloudProblem = aloudVoice.problem
-    var dismissedAloudProblem by remember(aloudVoice) { mutableStateOf(false) }
+    // Android 13+ 通知要用户授权，没授权通知栏/锁屏的朗读控制就看不到；点朗读时顺手申请一次
+    val notifPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { /* 拒绝也不影响朗读，只是没有通知栏控制 */ }
 
     var chromeVisible by remember { mutableStateOf(false) }
     var showAloudSheet by remember { mutableStateOf(false) }
@@ -327,9 +341,17 @@ private fun NovelReaderContent(
 
     // 高度预算：顶部避让摄像头挖孔(displayCutout)；底部预留「版底信息栏」+ 屏幕最底手势安全区，
     // 让正文最后一行与信息栏都抬离屏幕最底那条手势提示，不被压住。
-    val footerHeightDp = 24f
+    // 版底信息栏高度：11sp 文字实测约 15px，16dp 垂直居中即够、贴底不虚占。
+    // 原 30dp→24dp→16dp：每降一档都把被白白从正文高度里扣掉的水分挤回正文，页底可多排近一行。
+    val footerHeightDp = 16f
     // 屏幕最底安全区：沉浸隐藏导航栏后 systemBars 底为 0，用固定值兜底手势条区域。
     val bottomSafePx = maxOf(WindowInsets.navigationBars.getBottom(density).toFloat(), with(density) { 20.dp.toPx() })
+    // 音乐迷你条：播放时出现（正文下方、信息条上方），停止/无曲时隐藏。有它时正文要再上缩一条高度。
+    val readerContext = androidx.compose.ui.platform.LocalContext.current
+    val musicController = remember { com.yg.comic.music.MusicController.get(readerContext) }
+    val musicState by musicController.state.collectAsStateWithLifecycle()
+    val musicBarVisible = musicState.hasTrack
+    val musicBarHeightDp = if (musicBarVisible) 48f else 0f
     val cutoutTopPx = WindowInsets.displayCutout.getTop(density)
     // 正文可视高度：必须与「渲染容器真实高度」严格一致，否则分页会把边界行算进本页，
     // 而渲染时该行落到容器外被裁成半行残影（翻页后它又是下一页完整首行 → 视觉上「重复」）。
@@ -339,8 +361,9 @@ private fun NovelReaderContent(
     val estimatedHeightPx = (with(density) { configuration.screenHeightDp.dp.toPx() }
         - cutoutTopPx
         - with(density) { footerHeightDp.dp.toPx() }
+        - with(density) { musicBarHeightDp.dp.toPx() }
         - bottomSafePx
-        - with(density) { ns.verticalMargin.dp.toPx() })
+        - with(density) { ns.verticalMargin.dp.toPx() })  // 与 padding(bottom=footerHeightDp+musicBar+bottomSafe) 一致
         .coerceAtLeast(240f)
     val usableHeightPx = if (measuredContentHeightPx > 0f) measuredContentHeightPx else estimatedHeightPx
     // 正文排版宽度：先把「屏宽 - 两倍边距」按整数个字符宽向下取整。
@@ -387,13 +410,17 @@ private fun NovelReaderContent(
     // 移植自 novel-sound 的整段排版引擎：整段排版成行、分页只按行切片、渲染整段裁剪窗口。
     val gapPx = paraSpacingPx.toInt().coerceAtLeast(0)
     val traditional = ns.variant == ChineseVariant.TRADITIONAL
-    val layoutSpec = remember(usableWidthPx, usableHeightPx, paraSpacingPx, ns.indentFirstLine) {
+    val layoutSpec = remember(usableWidthPx, usableHeightPx, paraSpacingPx, ns.indentFirstLine, ns.fontSize, ns.lineHeightMul) {
+        // 尾部行高补偿：Trim.None + Center 下每段底部含约半行 leading，从段间空隙里减掉，
+        // 使段距=0 时两段几乎贴死（用户要求"0 两段紧贴"）。
+        val trailingLeadPx = with(density) { (ns.fontSize * (ns.lineHeightMul - 1f) / 2f).dp.toPx() }
         ReaderLayoutSpec(
             width = usableWidthPx,
             pageHeight = usableHeightPx,
             paragraphSpacing = paraSpacingPx,
             firstLineIndent = ns.indentFirstLine,
             justifyText = true,
+            trailingLead = trailingLeadPx,
         )
     }
     // measure/render 同源：测量回调用真实 TextMeasurer，样式与文本变换跟渲染端 PageText 完全一致，
@@ -430,30 +457,65 @@ private fun NovelReaderContent(
     LaunchedEffect(vm, currentChapterIndex) {
         vm.onAloudChapterChanged(currentChapterIndex)
     }
-    // 当前章分页（仅这一章，秒出）
-    val pages: List<NovelPage> = remember(rawText, chapters, currentChapterIndex, layoutSpec, measureBlock) {
-        if (!settingsLoaded || rawText.isBlank() || chapters.isEmpty()) emptyList()
+    // 331：后台预抓不再逐章重建 rawText，用户真正切到未展开的章时按需补正文（最多重排这一次）。
+    LaunchedEffect(vm, currentChapterIndex) {
+        vm.onChapterShown(currentChapterIndex)
+    }
+    // 当前章分页（仅这一章，秒出）。
+    // ★性能关键：key 收敛到「当前章原文」而不是整本 rawText/chapters。
+    // 否则每预抓完一批（rebuildNetRaw 改 _chapters）都会让当前章整章重排，翻章/预加载时白卡。
+    // 现在只有「当前这一章文本」变（首次加载到正文、切到本章）才重排，其余章节写入一概不触发。
+    val currentChapterRaw: String = if (settingsLoaded && rawText.isNotBlank() && chapters.isNotEmpty() &&
+        currentChapterIndex in chapters.indices
+    ) TxtLive.chapterText(rawText, chapters[currentChapterIndex]) else ""
+    val pages: List<NovelPage> = remember(currentChapterRaw, currentChapterIndex, layoutSpec, measureBlock) {
+        if (currentChapterRaw.isBlank() || chapters.isEmpty()) emptyList()
         else {
-            val ch = chapters[currentChapterIndex.coerceIn(0, chapters.size - 1)]
-            paginateChapterLaidOut(
-                TxtLive.chapterText(rawText, ch), currentChapterIndex, ch.title,
+            // 页级 LRU 缓存：同一章 + 同一排版（宽高/字号/行距/字距/段距/缩进）算过一次就直接复用。
+            // 典型命中场景：翻回刚看过的章、切到设置改完又切回来、预加载导致当前章文本重来但排版没变。
+            // 排版结果（List<NovelPage>）是纯数据，可安全常驻内存。
+            val layoutKey = "${layoutSpec.width}|${layoutSpec.pageHeight}|${layoutSpec.paragraphSpacing}|" +
+                "${layoutSpec.firstLineIndent}|${layoutSpec.trailingLead}|${traditional}"
+            val cacheKey = "$currentChapterIndex|$layoutKey|${currentChapterRaw.hashCode()}"
+            NovelPageCache.get(cacheKey)?.let { return@remember it }
+            val ch = chapters.getOrNull(currentChapterIndex)
+            val computed = paginateChapterLaidOut(
+                currentChapterRaw, currentChapterIndex, ch?.title ?: "",
                 layoutSpec, measureBlock,
                 { raw, ind -> novelDisplay(raw, ind, traditional) },
             )
+            NovelPageCache.put(cacheKey, computed)
+            computed
         }
     }
 
     if (!loaded || pages.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (!loaded) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    if (netStatus.isNotBlank()) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(netStatus, color = textColor, textAlign = TextAlign.Center)
-                    }
+        // 骨架屏：正文/分页还没就绪时，先用几行与正文同排版的灰色占位条顶着，
+        // 视觉上"立刻有内容"，不再是一颗黑底转圈空等（用户反馈的"黑圈加载界面"）。
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
+            if (!loaded || pages.isEmpty()) {
+                ReaderSkeleton(
+                    textColor = textColor,
+                    sideMarginDp = ns.sideMargin,
+                    topMarginDp = ns.verticalMargin,
+                    fontSize = ns.fontSize,
+                    lineHeightMul = ns.lineHeightMul,
+                )
+                if (!loaded && netStatus.isNotBlank()) {
+                    // 加载状态（缓冲 N 章…）压在骨架底部，不挡正文观感。
+                    Text(
+                        netStatus, color = textColor.copy(alpha = 0.7f), fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+                    )
                 }
-            } else Text(netStatus.ifBlank { "这本书没有可显示的文本" }, color = textColor, textAlign = TextAlign.Center)
+                if (loaded && pages.isEmpty() && netStatus.isBlank()) {
+                    Text(
+                        "这本书没有可显示的文本", color = textColor, textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+            }
         }
         return
     }
@@ -493,24 +555,34 @@ private fun NovelReaderContent(
         }
         p
     }
-    // 滚动模式的段落块数量（标题段 + 正文段）。用于把「页号」与「段落索引」互相换算，
-    // 保证翻页/滚动两种模式共用同一份进度语义（都存「章内页号」），跨模式恢复不会串位。
+    // 滚动模式的段落块（标题段 + 正文段）。每段带「章内字符起始偏移」，用于与翻页模式共用
+    // 同一份进度语义（存章内字符偏移），恢复时精确落段，不再靠页号↔段号比例换算（会取整漂移到章首）。
     val scrollBlocks = remember(rawText, chapters, currentChapterIndex) {
         if (settingsLoaded && rawText.isNotBlank() && chapters.isNotEmpty()) {
             val ch = chapters[currentChapterIndex.coerceIn(0, chapters.size - 1)]
-            val paras = TxtLive.toParagraphs(TxtLive.chapterText(rawText, ch), autoPara = true)
+            val chText = TxtLive.chapterText(rawText, ch)
+            val paras = TxtLive.toParagraphs(chText, autoPara = true)
             val tNorm = ch.title.replace("\u3000", " ").trim()
             val firstNorm = paras.firstOrNull()?.replace("\u3000", " ")?.trim()
-            val body = if (firstNorm != null && (firstNorm == tNorm || (tNorm.isNotEmpty() && firstNorm.contains(tNorm))))
-                paras.drop(1) else paras
-            buildList<Pair<String, Boolean>> {
-                if (ch.title.isNotBlank()) add(ch.title to true)
-                body.forEach { add(it to false) }
+            val dropFirst = firstNorm != null && (firstNorm == tNorm || (tNorm.isNotEmpty() && firstNorm.contains(tNorm)))
+            // 逐段累计字符偏移：正文段从 chText 里顺序找位置。标题段偏移记 0。
+            val out = ArrayList<Pair<String, Boolean>>()
+            val starts = ArrayList<Int>()
+            if (ch.title.isNotBlank()) { out.add(ch.title to true); starts.add(0) }
+            var cursor = 0
+            paras.forEachIndexed { i, para ->
+                if (dropFirst && i == 0) { cursor = chText.indexOf(para, cursor).let { if (it < 0) cursor else it + para.length }; return@forEachIndexed }
+                val idx = chText.indexOf(para, cursor)
+                val start = if (idx >= 0) idx else cursor
+                out.add(para to false); starts.add(start)
+                cursor = start + para.length
             }
-        } else emptyList()
+            out to starts
+        } else emptyList<Pair<String, Boolean>>() to emptyList<Int>()
     }
-    val scrollCount = scrollBlocks.size
-    // 页号 ↔ 段落索引 的比例换算（两端口径统一，端点夹紧）。
+    val scrollCount = scrollBlocks.first.size
+    val scrollBlockStarts = scrollBlocks.second
+    // 页号 ↔ 段落索引 的粗换算（仅用于朗读等非精确场景/兜底；进度恢复与保存走字符偏移，不经此换算）。
     fun pageToPara(page: Int): Int {
         if (scrollCount <= 0) return 0
         val n = pages.size.coerceAtLeast(1)
@@ -521,18 +593,33 @@ private fun NovelReaderContent(
         if (scrollCount <= 1 || n <= 1) return 0
         return ((para.toFloat() / (scrollCount - 1)) * (n - 1)).toInt().coerceIn(0, n - 1)
     }
+    // 字符偏移 → 滚动段落索引（最后一个 start <= off 的段），供滚动模式精确复原。
+    fun offsetToPara(off: Int): Int {
+        if (scrollBlockStarts.isEmpty()) return 0
+        var idx = 0
+        for (i in scrollBlockStarts.indices) {
+            if (scrollBlockStarts[i] <= off) idx = i else break
+        }
+        return idx
+    }
     // 无缝跨章：pager 里在「当前章所有页」之后拼上「下一章第 0 页」作为额外一页。
     // 用户滑过最后一页即直接看到下一章正文（无提示界面），再触发切章重置到新章第 0 页——视觉连续。
     // 翻章方向（chapterStep）在上方随反序状态定义；下一章走「最近的可读章」，卷标题不占落点。
     val nextChapterFirstPage: NovelPage? = remember(pages, currentChapterIndex, chapterStep, chapterCount, chapterVolumes, layoutSpec, measureBlock) {
         val nextIdx = vm.nextReadableChapter(currentChapterIndex, chapterStep)
-        if (nextIdx >= 0) {
+        if (nextIdx >= 0 && nextIdx in chapters.indices) {
             val nch = chapters[nextIdx]
-            paginateChapterLaidOut(
-                TxtLive.chapterText(rawText, nch), nextIdx, nch.title,
+            // 复用页级缓存：下一章整章排过一次就不再重排（只取首屏，命中缓存则零成本）。
+            val nextRaw = TxtLive.chapterText(rawText, nch)
+            val layoutKey = "${layoutSpec.width}|${layoutSpec.pageHeight}|${layoutSpec.paragraphSpacing}|" +
+                "${layoutSpec.firstLineIndent}|${layoutSpec.trailingLead}|${traditional}"
+            val cacheKey = "$nextIdx|$layoutKey|${nextRaw.hashCode()}"
+            val full = NovelPageCache.get(cacheKey) ?: paginateChapterLaidOut(
+                nextRaw, nextIdx, nch.title,
                 layoutSpec, measureBlock,
                 { raw, ind -> novelDisplay(raw, ind, traditional) },
-            ).firstOrNull()
+            ).also { NovelPageCache.put(cacheKey, it) }
+            full.firstOrNull()
         } else null
     }
     // 渲染序列：当前章所有页 + （可选）下一章首屏
@@ -541,22 +628,27 @@ private fun NovelReaderContent(
     }
     // switchEpoch 作为 key：换源后即使页数和旧源相同也重建 pager/list 状态，避免停在旧页看起来"没换源"。
     val pagerState: PagerState = remember(displayPages.size, switchEpoch) { PagerState(currentPage = initialPage.coerceIn(0, (displayPages.size - 1).coerceAtLeast(0))) { displayPages.size } }
-    val listState: LazyListState = remember(pages, scrollCount, switchEpoch) { LazyListState(firstVisibleItemIndex = pageToPara(initialPage)) }
+    // 滚动模式初始段：用字符偏移(restoreOffset)精确落段，而不是页号↔段号比例换算（会取整漂回章首）。
+    val initialPara = remember(restoreOffset, scrollBlockStarts) {
+        val off = restoreOffset
+        if (off != null && off > 0) offsetToPara(off) else 0
+    }
+    val listState: LazyListState = remember(scrollCount, switchEpoch) { LazyListState(firstVisibleItemIndex = initialPara) }
 
-    // 章内进度一次性恢复：pagerState/listState 的 remember key 不含 initialPage，
-    // 进度异步晚到使 initialPage 变化时 pager 不会重建、停在第0页（用户症状"每次进去都是第一个页"）。
-    // 这里在「进度 + 目录 + 分页」都就绪后主动定位一次；restoreKey 守门，避免用户后续翻页被反复拉回。
-    val restoreKey = listOf(restoreOffset, switchRestore?.token, switchRestore?.toChapter, pages.size)
+    // 章内进度一次性恢复：pagerState/listState 的 remember key 不含初始位置，
+    // 进度异步晚到使初始页/段变化时容器已建、停在第0。这里在「进度 + 目录 + 分页/段落」都就绪后主动定位一次；
+    // progressRestored 守门，避免用户后续翻页被反复拉回。
+    val restoreKey = listOf(restoreOffset, switchRestore?.token, switchRestore?.toChapter, pages.size, scrollCount)
     var progressRestored by remember(vm, switchRestore?.token) { mutableStateOf(false) }
-    LaunchedEffect(restoreKey, pages, displayPages.size) {
+    LaunchedEffect(restoreKey, pages, displayPages.size, scrollBlockStarts) {
         if (progressRestored) return@LaunchedEffect
-        if (pages.isEmpty() || restoreOffset == null) return@LaunchedEffect
-        val target = initialPage
-        android.util.Log.i("YGProgress", "restore ch=$currentChapterIndex target=$target cur=${pagerState.currentPage} restored=$progressRestored")
-        if (target > 0 && pagerState.currentPage != target) {
-            pagerState.scrollToPage(target)
-            listState.scrollToItem(pageToPara(target))
-        }
+        if (pages.isEmpty()) return@LaunchedEffect
+        if (restoreOffset == null) { progressRestored = true; return@LaunchedEffect }
+        val targetPage = initialPage
+        val targetPara = initialPara
+        android.util.Log.i("YGProgress", "restore ch=$currentChapterIndex page=$targetPage para=$targetPara off=$restoreOffset cur=${pagerState.currentPage} scrollCur=${listState.firstVisibleItemIndex}")
+        if (targetPage > 0 && pagerState.currentPage != targetPage) pagerState.scrollToPage(targetPage)
+        if (targetPara > 0 && listState.firstVisibleItemIndex != targetPara) listState.scrollToItem(targetPara)
         progressRestored = true
     }
 
@@ -663,12 +755,22 @@ private fun NovelReaderContent(
     val currentSafe = currentPager.coerceIn(0, pages.size - 1)
     val curChapterTitle = pages.getOrNull(currentSafe)?.chapterTitle ?: ""
 
+    // 系统媒体控制（通知栏/锁屏）：标题跟章节走，副标题是书名，换章即时更新
+    LaunchedEffect(curChapterTitle, title, aloudPlaying) {
+        if (aloudPlaying && curChapterTitle.isNotBlank()) vm.setMediaTitles(curChapterTitle, title)
+    }
+
     // 用户手势翻页结束才保存；滑到「下一章首屏」这一页则切章到下一章第0页（无缝）
     var userDragging by remember(vm) { mutableStateOf(false) }
     fun saveHere(pageInChapter: Int) {
-        // 存「章内首字符偏移」而非页号，与 legado durChapterPos 对齐：
-        // 翻页/滚动模式都先拿到页号，这里统一换算成该页首字符在章内的绝对偏移再落库。
+        // 存「章内首字符偏移」而非页号，与 legado durChapterPos 对齐。
+        // 翻页模式：取该页首字符偏移 pages[page].startOffset。
         val off = pages.getOrNull(pageInChapter.coerceIn(0, pages.lastIndex))?.startOffset ?: 0
+        vm.saveProgress(NovelPage(currentChapterIndex, "", "", off))
+    }
+    // 滚动模式专用：直接用当前首段的字符偏移落库（不经页号换算，避免漂移）。
+    fun saveScrollPara(para: Int) {
+        val off = scrollBlockStarts.getOrNull(para.coerceIn(0, (scrollBlockStarts.size - 1).coerceAtLeast(0))) ?: 0
         vm.saveProgress(NovelPage(currentChapterIndex, "", "", off))
     }
     LaunchedEffect(pagerState) {
@@ -690,40 +792,10 @@ private fun NovelReaderContent(
             }
         }
     }
-    // 滚动模式「滑到顶部接上一章」：用于切到上一章后把列表落到其底部，视觉连续。
-    var pendingPrevBottom by remember(vm) { mutableStateOf(false) }
     LaunchedEffect(listState) {
-        snapshotFlow {
-            Triple(
-                listState.isScrollInProgress,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-            )
-        }.collect { (scrolling, para, offset) ->
-            if (scrolling) { userDragging = true }
-            else if (userDragging) {
-                userDragging = false
-                // 已滑到本章最顶部（第一个段落、且已顶到最上沿）→ 还有上一章就切过去，
-                // 切完由下面的 effect 把新章落到末尾；否则只是正常停在章首，不动作。
-                val atVeryTop = para == 0 && offset == 0
-                val prevIdx = if (atVeryTop) vm.nextReadableChapter(currentChapterIndex, -chapterStep) else -1
-                if (atVeryTop && prevIdx >= 0) {
-                    pendingPrevBottom = true
-                    currentChapterIndex = prevIdx
-                } else {
-                    saveHere(paraToPage(para))
-                }
-            }
-        }
-    }
-    // 切到上一章后：等新章段落就绪，把列表滚动到末尾，这样用户是"从上一章结尾往回看"，接着往上读。
-    LaunchedEffect(currentChapterIndex, scrollCount, pendingPrevBottom) {
-        if (pendingPrevBottom && scrollCount > 0 && !paged) {
-            runCatching {
-                listState.scrollToItem(scrollCount - 1)
-                listState.scrollToItem(scrollCount - 1, Int.MAX_VALUE)
-            }
-            pendingPrevBottom = false
+        snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }.collect { (scrolling, para) ->
+            if (scrolling) userDragging = true
+            else if (userDragging) { userDragging = false; saveScrollPara(para) }
         }
     }
 
@@ -731,8 +803,11 @@ private fun NovelReaderContent(
     // 或者刚进来没滑动就退出，这一次阅读压根不会落库。这里在离开阅读页、退到后台各补存一次，
     // 保证最后一次位置一定进库，重开能回到原处。
     fun saveCurrentPosition() {
-        val idx = if (paged) pagerState.currentPage else paraToPage(listState.firstVisibleItemIndex)
-        saveHere(idx.coerceIn(0, pages.lastIndex.coerceAtLeast(0)))
+        if (paged) {
+            saveHere(pagerState.currentPage.coerceIn(0, pages.lastIndex.coerceAtLeast(0)))
+        } else {
+            saveScrollPara(listState.firstVisibleItemIndex)
+        }
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, pages, currentChapterIndex) {
@@ -876,13 +951,13 @@ private fun NovelReaderContent(
                     aloudPos = aloudPos,
                     modifier = Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.displayCutout) // 仅避让摄像头挖孔
-                        // 顶部边距（可调）：页顶留白，正文不贴屏幕顶。
-                        // 底部不再额外留 verticalMargin —— 底部那条信息栏+手势安全区本身就是页底留白，
-                        // 之前两者叠加导致正文上方页顶留 16dp、页底却空出 16+信息栏+间隙+手势 一整条约 74dp
-                        // 的大白带（用户报的「下方总是留白」）。现只留顶部 margin，页底由信息栏区承担。
+                        // 页顶页边距（可调）。页底不再叠加页边距——底部只保留页脚区一份，
+                        // 否则「页边距 + 页脚区」相加会在每页底部空出一整块（用户报告的页底留白）。
+                        // 预算公式 estimatedHeightPx 已同步只扣一份 verticalMargin（仅页顶），二者一致。
                         .padding(top = ns.verticalMargin.dp)
-                        // 底部只避让版底信息条 + 手势安全区（不再额外加 8dp 间隙，避免页底多空一条）。
-                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() })
+                        // 正文让位 = 信息条高度 + 信息条抬高的手势区(bottomSafe)：正文底边正好贴到
+                        // 「抬高后信息条」的上沿，既不重叠也不多留空。信息条自身 align(BottomCenter)+padding(bottom=bottomSafe)。
+                        .padding(bottom = footerHeightDp.dp + with(density) { bottomSafePx.toDp() } + musicBarHeightDp.dp)
                         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
                 )
             }
@@ -890,12 +965,13 @@ private fun NovelReaderContent(
             // 滚动模式：整章连续段落（不按页切），与翻页模式共用同一套版心取整居中 + 段落样式，
             // 段间用段落间距，容器用「上下边距 + 左右对称边距」。连续滚动无页缝、长篇不会整章一次性测量爆内存。
             ScrollParagraphList(
-                blocks = scrollBlocks,
+                blocks = scrollBlocks.first,
                 ns = ns, textColor = textColor, fontFamily = fontFamily, fontWeight = fontWeight,
                 usableWidthPx = usableWidthPx,
                 paraSpacingPx = paraSpacingPx,
                 listState = listState,
-                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value,
+                // 滚动内容让位 = 信息条高度 + 信息条抬高的手势区(bottomSafe)，与翻页模式 padding 一致，贴信息条顶不重叠。
+                bottomInsetDp = footerHeightDp + with(density) { bottomSafePx.toDp() }.value + musicBarHeightDp,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
             )
         }
@@ -912,11 +988,25 @@ private fun NovelReaderContent(
                 color = textColor.copy(alpha = 0.5f),
                 sideMarginDp = ns.sideMargin,
                 heightDp = footerHeightDp,
-                // 贴着正文预留区抬到手势安全区之上（bottomSafePx），
-                // 原来贴屏幕最底导致「正文下方 28dp 死白 + 信息栏在最底」中间空一大条。
+                // 信息条自身规避小白条：往上抬 bottomSafe，正文因此紧贴其顶、页底不留大空。
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = with(density) { bottomSafePx.toDp() }),
+            )
+        }
+
+        // 音乐迷你播放条：信息条上方、正文下方。有曲时出现，停止隐藏；有它时正文已上缩一条高度。
+        if (!chromeVisible && musicBarVisible) {
+            ReaderMusicBar(
+                controller = musicController,
+                state = musicState,
+                textColor = textColor,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = with(density) { bottomSafePx.toDp() }),
+                    .padding(
+                        start = ns.sideMargin.dp,
+                        end = ns.sideMargin.dp,
+                        bottom = with(density) { bottomSafePx.toDp() } + footerHeightDp.dp,
+                    ),
             )
         }
 
@@ -959,13 +1049,13 @@ private fun NovelReaderContent(
                 title = title,
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = {
+                    MiuixIconButton(onClick = {
                         // 书内搜索：进入时若已有词则保持，聚焦由弹窗内 TextField 处理
                         showBookSearch = true
                     }, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Filled.Search, contentDescription = "书内搜索", tint = chromeTint.content)
                     }
-                    IconButton(onClick = { vm.searchSwitchSources(); showSwitchSheet = true },
+                    MiuixIconButton(onClick = { vm.searchSwitchSources(); showSwitchSheet = true },
                         modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Filled.SwapHoriz, contentDescription = "换源", tint = chromeTint.content)
                     }
@@ -988,7 +1078,7 @@ private fun NovelReaderContent(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 ReaderChromeCapsule(tint = chromeTint) {
-                    IconButton(
+                    MiuixIconButton(
                         onClick = {
                             val target = (currentChapterIndex - 1).coerceAtLeast(0)
                             if (target != currentChapterIndex) {
@@ -1013,7 +1103,7 @@ private fun NovelReaderContent(
                             if (total > 0) jumpTo(((r * total).toInt()).coerceIn(0, total - 1))
                         },
                     )
-                    IconButton(
+                    MiuixIconButton(
                         onClick = {
                             val target = (currentChapterIndex + 1).coerceAtMost(chapterCount - 1)
                             if (target != currentChapterIndex) {
@@ -1052,6 +1142,13 @@ private fun NovelReaderContent(
                             if (aloudPaused) vm.resumeAloud() else vm.pauseAloud()
                         } else {
                             // 从当前屏开头念；念完自动翻页/续章
+                            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context, android.Manifest.permission.POST_NOTIFICATIONS
+                                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            }
                             val segs = chapterAloudSegments()
                             if (segs.isNotEmpty()) {
                                 spokenChapter = currentChapterIndex
@@ -1099,9 +1196,7 @@ private fun NovelReaderContent(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clickable {
-                            if (aloudProblem != null) dismissedAloudProblem = false else showAloudSheet = true
-                        }
+                        .clickable { showAloudSheet = true }
                         .padding(start = 14.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
                 ) {
                     Icon(
@@ -1112,7 +1207,7 @@ private fun NovelReaderContent(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (aloudProblem != null) aloudInterruptedLabel else "正在朗读 · $curChapterTitle",
+                        "正在朗读 · " + curChapterTitle,
                         color = Color.White, fontSize = MiuixTheme.textStyles.footnote1.fontSize,
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 168.dp),
@@ -1134,22 +1229,6 @@ private fun NovelReaderContent(
                         Icon(Icons.Filled.Stop, contentDescription = "停止朗读", tint = Color.White)
                     }
                 }
-            }
-        }
-
-        if (aloudProblem != null && !dismissedAloudProblem) {
-            OverlayDialog(
-                show = true,
-                title = aloudInterruptedLabel,
-                summary = aloudProblem,
-                onDismissRequest = { dismissedAloudProblem = true },
-            ) {
-                DialogActions(
-                    cancelText = androidx.compose.ui.res.stringResource(com.yg.comic.R.string.aloud_use_system),
-                    confirmText = androidx.compose.ui.res.stringResource(com.yg.comic.R.string.aloud_retry_short),
-                    onCancel = vm::useSystemAloudForThisSession,
-                    onConfirm = vm::resumeAloud,
-                )
             }
         }
 
@@ -1366,6 +1445,51 @@ private fun paginateChapterLaidOut(
     }
 }
 
+/**
+ * 骨架屏：正文/分页未就绪时的占位。用与正文一致的字号/行高/边距，排若干行长短不一的灰色圆角条，
+ * 视觉上像"已经有一页字"而非空等。不做动画，避免转圈抢注意力。
+ */
+@Composable
+private fun ReaderSkeleton(
+    textColor: Color,
+    sideMarginDp: Float,
+    topMarginDp: Float,
+    fontSize: Float,
+    lineHeightMul: Float,
+) {
+    val barColor = textColor.copy(alpha = 0.10f)
+    val lineH = (fontSize * lineHeightMul.coerceIn(1.0f, 4.5f)).dp
+    // 每"段"的行宽比例（模拟自然段），末行短一截。
+    val paras = listOf(
+        listOf(1f, 1f, 1f, 0.9f, 0.6f),
+        listOf(1f, 1f, 0.95f, 0.5f),
+        listOf(1f, 1f, 1f, 1f, 0.85f, 0.4f),
+        listOf(1f, 1f, 0.7f),
+        listOf(1f, 1f, 1f, 0.55f),
+        listOf(1f, 1f, 1f, 0.9f, 0.35f),
+    )
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = sideMarginDp.dp, vertical = topMarginDp.dp),
+    ) {
+        // 标题占位：略粗一点、短一些。
+        Box(
+            Modifier.padding(bottom = (lineH * 1.4f)).fillMaxWidth(0.42f)
+                .height((fontSize * 1.35f).dp)
+                .clip(RoundedCornerShape(4.dp)).background(barColor.copy(alpha = 0.16f)),
+        )
+        paras.forEach { para ->
+            para.forEach { frac ->
+                Box(
+                    Modifier.padding(bottom = (lineH * 0.5f)).fillMaxWidth(frac.coerceAtLeast(0.05f))
+                        .height((fontSize * 0.82f).dp)
+                        .clip(RoundedCornerShape(3.dp)).background(barColor),
+                )
+            }
+            Spacer(Modifier.height(lineH * 0.7f))
+        }
+    }
+}
+
 /** 版底信息栏：左侧章节/页码/进度，右侧电量。左右边距与正文一致。 */
 @Composable
 private fun ChapterFooter(
@@ -1461,7 +1585,8 @@ private fun ScrollParagraphList(
             fontSize = ns.fontSize.sp, lineHeight = (ns.fontSize * ns.lineHeightMul).sp,
             lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
                 alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
-                trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
+                // 连续滚动：裁掉每段首/末行多余行高，段距=0 时两段几乎贴死
+                trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
             ),
             letterSpacing = ns.letterSpacing.sp, textAlign = TextAlign.Justify, color = textColor,
         )
@@ -1474,8 +1599,6 @@ private fun ScrollParagraphList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
-                // 顶部留 verticalMargin；底部只留信息栏+间隙+手势安全区（bottomInsetDp），
-                // 不再叠加 verticalMargin，避免页底空出一整条白带。
                 .padding(top = ns.verticalMargin.dp, bottom = bottomInsetDp.dp),
         ) {
             itemsIndexed(blocks) { _, item ->
@@ -1617,7 +1740,7 @@ private fun PageText(
     val density = LocalDensity.current
     val traditional = ns.variant == ChineseVariant.TRADITIONAL
     val imgRegex = remember { Regex("""(<img\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)["']?[^>]*>)|(!\[[^\]]*\]\(([^)]+)\))""", RegexOption.IGNORE_CASE) }
-    val baseStyle = remember(ns.font, ns.fontWeight, ns.fontSize, ns.lineHeightMul, ns.letterSpacing) {
+    val baseStyle = remember(ns.font, ns.fontWeight, ns.fontSize, ns.lineHeightMul, ns.letterSpacing, textColor) {
         TextStyle(
             fontFamily = fontFamily, fontWeight = fontWeight,
             fontSize = ns.fontSize.sp, lineHeight = (ns.fontSize * ns.lineHeightMul).sp,
@@ -1984,8 +2107,18 @@ private fun NovelSettingsScreen(
     val tabs = listOf("外观", "排版", "字体", "翻页", "文本", "朗读")
     var tab by remember { mutableIntStateOf(0) }
 
-    Scaffold {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    // 设置页打开时拦截系统返回：先关设置页回到小说内部，而不是直接 pop 退回书架。
+    androidx.activity.compose.BackHandler(enabled = show) { onBack() }
+
+    Scaffold { inner ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                // 吃 Scaffold 顶部 inset（状态栏），避免标题被状态栏压住；底部留 24dp。
+                .padding(top = inner.calculateTopPadding())
+                .padding(bottom = 24.dp)
+        ) {
             LargeTitle(title = "小说阅读设置", onBack = onBack)
 
             Text(
@@ -2029,6 +2162,7 @@ private fun NovelSettingsScreen(
                                 modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 6.dp),
                             )
                             val currentTheme = NovelThemes.match(ns.textColor, ns.background)
+                            val customThemes by store.novelCustomThemes.collectAsState(initial = emptyList())
                             androidx.compose.foundation.layout.FlowRow(
                                 Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2057,14 +2191,98 @@ private fun NovelSettingsScreen(
                                         Text(theme.name, color = Color(theme.textColor), fontSize = 11.sp, maxLines = 1)
                                     }
                                 }
+                                // 用户自定义预设：点击套用，长按删除
+                                customThemes.forEach { (tc, bg) ->
+                                    val selected = (tc and 0xFFFFFFFFL) == (ns.textColor and 0xFFFFFFFFL) &&
+                                        (bg and 0xFFFFFFFFL) == (ns.background and 0xFFFFFFFFL)
+                                    var delConfirm by remember { mutableStateOf(false) }
+                                    Box(
+                                        Modifier
+                                            .size(64.dp, 44.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .then(
+                                                if (selected) Modifier.border(
+                                                    2.dp, MiuixTheme.colorScheme.primary, RoundedCornerShape(14.dp),
+                                                ) else Modifier.border(
+                                                    1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                                    RoundedCornerShape(14.dp),
+                                                )
+                                            )
+                                            .background(Color(bg))
+                                            .combinedClickable(
+                                                onClick = { apply(ns.copy(background = bg, textColor = tc)) },
+                                                onLongClick = { delConfirm = true },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("自定义", color = Color(tc), fontSize = 11.sp, maxLines = 1)
+                                    }
+                                    if (delConfirm) {
+                                        OverlayDialog(
+                                            show = true,
+                                            title = "删除这个预设？",
+                                            onDismissRequest = { delConfirm = false },
+                                        ) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                TextButton(text = "取消", onClick = { delConfirm = false }, modifier = Modifier.weight(1f))
+                                                TextButton(
+                                                    text = "删除",
+                                                    onClick = {
+                                                        scope.launch { store.removeNovelCustomTheme(tc, bg) }
+                                                        delConfirm = false
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                // ＋ 保存当前配色为预设
+                                Box(
+                                    Modifier
+                                        .size(64.dp, 44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            scope.launch { store.addNovelCustomTheme(ns.textColor, ns.background) }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Add, contentDescription = "保存当前配色为预设",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(22.dp),
+                                    )
+                                }
                             }
                         }
                     }
 
                     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Column {
-                            HexColorRow("自定义底色", ns.background) { apply(ns.copy(background = it)) }
-                            HexColorRow("自定义文字色", ns.textColor) { apply(ns.copy(textColor = it)) }
+                            val recentBg by store.novelRecentBg.collectAsState(initial = emptyList())
+                            val recentText by store.novelRecentText.collectAsState(initial = emptyList())
+                            ColorPaletteRow(
+                                label = "底色",
+                                value = ns.background,
+                                presets = BG_PALETTE,
+                                recents = recentBg,
+                                scope = scope,
+                            ) { picked, keep ->
+                                apply(ns.copy(background = picked))
+                                if (keep) scope.launch { store.addNovelRecentBg(picked) }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                            ColorPaletteRow(
+                                label = "文字色",
+                                value = ns.textColor,
+                                presets = TEXT_PALETTE,
+                                recents = recentText,
+                                scope = scope,
+                            ) { picked, keep ->
+                                apply(ns.copy(textColor = picked))
+                                if (keep) scope.launch { store.addNovelRecentText(picked) }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2101,12 +2319,12 @@ private fun NovelSettingsScreen(
                 // ===== 排版 =====
                 1 -> Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Column {
-                        NumSlider("字号", ns.fontSize, 12f..72f, { "${it.toInt()}" }) { apply(ns.copy(fontSize = it)) }
-                        NumSlider("行距", ns.lineHeightMul, 1.0f..4.0f, { String.format("%.1f", it) }) { apply(ns.copy(lineHeightMul = it)) }
-                        NumSlider("字距", ns.letterSpacing, 0f..12f, { String.format("%.1f", it) }) { apply(ns.copy(letterSpacing = it)) }
-                        NumSlider("段距", ns.paragraphSpacing, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(paragraphSpacing = it)) }
-                        NumSlider("左右边距", ns.sideMargin, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(sideMargin = it)) }
-                        NumSlider("上下边距", ns.verticalMargin, 0f..80f, { "${it.toInt()}" }) { apply(ns.copy(verticalMargin = it)) }
+                        NumSlider("字号", ns.fontSize, 12f..96f, { "${it.toInt()}" }) { apply(ns.copy(fontSize = it)) }
+                        NumSlider("行距", ns.lineHeightMul, 1.0f..5.0f, { String.format("%.1f", it) }) { apply(ns.copy(lineHeightMul = it)) }
+                        NumSlider("字距", ns.letterSpacing, 0f..20f, { String.format("%.1f", it) }) { apply(ns.copy(letterSpacing = it)) }
+                        NumSlider("段距", ns.paragraphSpacing, 0f..120f, { "${it.toInt()}" }) { apply(ns.copy(paragraphSpacing = it)) }
+                        NumSlider("左右边距", ns.sideMargin, 0f..120f, { "${it.toInt()}" }) { apply(ns.copy(sideMargin = it)) }
+                        NumSlider("上下边距", ns.verticalMargin, 0f..120f, { "${it.toInt()}" }) { apply(ns.copy(verticalMargin = it)) }
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         SwitchRow("首行缩进", ns.indentFirstLine) { apply(ns.copy(indentFirstLine = it)) }
                         SwitchRow("自动分段", ns.autoParagraph) { apply(ns.copy(autoParagraph = it)) }
@@ -2203,6 +2421,291 @@ private fun HexColorRow(label: String, value: Long, onApply: (Long) -> Unit) {
             label = { Text("颜色") },
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+/** 底色调色盘预设（偏纸感/护眼系深~浅） */
+private val BG_PALETTE = listOf(
+    0xFF2B2B2BL, 0xFF1A1713L, 0xFF101418L, 0xFF243024L, 0xFF2A2E3AL,
+    0xFFFFFFFFL, 0xFFF5F1E8L, 0xFFE3EFE0L, 0xFFE6EAF2L, 0xFFF0E4CCL,
+    0xFFFBE7C6L, 0xFFF6D6D6L, 0xFFD9E8F5L, 0xFFEADFF2L, 0xFF2E2A24L,
+)
+/** 文字色调色盘预设 */
+private val TEXT_PALETTE = listOf(
+    0xFFCFC8BCL, 0xFFFFFFFFL, 0xFF2B2B2BL, 0xFF3E3226L, 0xFF243024L,
+    0xFF5B4636L, 0xFF1A1713L, 0xFF7A6A55L, 0xFF4A5A6AL, 0xFF6A3B3BL,
+    0xFF8A6D3BL, 0xFF3B5A3BL, 0xFF3B3B6AL, 0xFF6A3B5AL, 0xFF9AA0A6L,
+)
+
+/** 调色盘中一格色块：选中态描边 */
+@Composable
+private fun ColorSwatch(color: Long, selected: Boolean, size: Dp = 34.dp, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        Modifier
+            .size(size)
+            .clip(shape)
+            .background(Color(color))
+            .then(
+                if (selected) Modifier.border(2.dp, MiuixTheme.colorScheme.primary, shape)
+                else Modifier.border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.15f), shape)
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Icon(
+                Icons.Filled.Check, contentDescription = null,
+                tint = if (isLight(color)) Color.Black else Color.White,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+/** 判断颜色偏亮 → 决定对勾/文字用黑还是白 */
+private fun isLight(argb: Long): Boolean {
+    val r = ((argb shr 16) and 0xFF) / 255f
+    val g = ((argb shr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    return (0.299f * r + 0.587f * g + 0.114f * b) > 0.6f
+}
+
+/**
+ * 颜色一行（清爽版）：左标签，右侧当前色大色块 + 十六进制。
+ * 点色块直接弹调色盘；调色盘里下方才放预设色 / 最近色，界面不再堆一堆色卡。
+ */
+@Composable
+private fun ColorPaletteRow(
+    label: String,
+    value: Long,
+    presets: List<Long>,
+    recents: List<Long>,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onPick: (color: Long, remember: Boolean) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
+        Spacer(Modifier.weight(1f))
+        Text(
+            String.format("#%06X", value and 0xFFFFFF),
+            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(Modifier.width(10.dp))
+        // 当前色大色块：点击开调色盘
+        Box(
+            Modifier
+                .size(52.dp, 32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Color(value))
+                .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(9.dp))
+                .clickable { showPicker = true },
+        )
+    }
+    if (showPicker) {
+        ColorPickerDialog(
+            initial = value,
+            presets = presets,
+            recents = recents,
+            onDismiss = { showPicker = false },
+        ) { picked, remember ->
+            onPick(picked, remember)
+            showPicker = false
+        }
+    }
+}
+
+/**
+ * 自定义取色盘：色相条 + 饱和度/明暗方块 + 实时预览 + 预设色行 + 最近色行 + 「记住」开关。
+ * 用 HSV 模型画，拖动/点击实时取色。
+ */
+@Composable
+private fun ColorPickerDialog(
+    initial: Long,
+    presets: List<Long>,
+    recents: List<Long>,
+    onDismiss: () -> Unit,
+    onConfirm: (color: Long, remember: Boolean) -> Unit,
+) {
+    val hsv = remember {
+        val h = FloatArray(3)
+        android.graphics.Color.colorToHSV(initial.toInt(), h)
+        FloatArray(3) { h[it] }
+    }
+    var curHsv by remember { mutableStateOf(hsv) }
+    var rememberColor by remember { mutableStateOf(true) }
+    val curColor = remember(curHsv) { Color(android.graphics.Color.HSVToColor(curHsv)) }
+    val curLong = remember(curColor) { curColor.toArgb().toLong() and 0xFFFFFFFFL }
+
+    OverlayDialog(
+        show = true,
+        title = "自定义颜色",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            // 预览
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(curColor)
+                    .border(1.dp, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.2f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    String.format("#%06X", curLong and 0xFFFFFF),
+                    color = if (isLight(curLong)) Color.Black else Color.White,
+                    fontSize = 14.sp,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            // 饱和度/明暗方块
+            SaturationValueBox(
+                hue = curHsv[0],
+                sat = curHsv[1],
+                value = curHsv[2],
+                modifier = Modifier.fillMaxWidth().height(140.dp),
+            ) { s, v ->
+                curHsv = floatArrayOf(curHsv[0], s, v)
+            }
+            Spacer(Modifier.height(10.dp))
+            // 色相条
+            HueBar(hue = curHsv[0], modifier = Modifier.fillMaxWidth().height(24.dp)) { hue ->
+                curHsv = floatArrayOf(hue, curHsv[1], curHsv[2])
+            }
+            Spacer(Modifier.height(12.dp))
+            // 预设色行（点击直接把取色盘切到该色）
+            Text("预设色", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Spacer(Modifier.height(6.dp))
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.forEach { c ->
+                    ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == curLong) {
+                        val h = FloatArray(3)
+                        android.graphics.Color.colorToHSV(c.toInt(), h)
+                        curHsv = floatArrayOf(h[0], h[1], h[2])
+                    }
+                }
+            }
+            if (recents.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("最近使用", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    recents.forEach { c ->
+                        ColorSwatch(c, selected = (c and 0xFFFFFFFFL) == curLong) {
+                            val h = FloatArray(3)
+                            android.graphics.Color.colorToHSV(c.toInt(), h)
+                            curHsv = floatArrayOf(h[0], h[1], h[2])
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = rememberColor, onCheckedChange = { rememberColor = it })
+                Spacer(Modifier.width(10.dp))
+                Text("记住这个颜色", fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurface)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "使用",
+                    onClick = { onConfirm(curLong, rememberColor) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** HSV 饱和度(S 横)×明度(V 纵) 选择方块 */
+@Composable
+private fun SaturationValueBox(
+    hue: Float,
+    sat: Float,
+    value: Float,
+    modifier: Modifier = Modifier,
+    onChange: (s: Float, v: Float) -> Unit,
+) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f))))
+            .background(
+                androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.White, Color.Transparent))
+            )
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
+            )
+            .onSizeChanged { boxSize = it }
+            .pointerInput(Unit) {
+                detectTapGestures { off ->
+                    if (boxSize.width > 0 && boxSize.height > 0) {
+                        onChange(
+                            (off.x / boxSize.width).coerceIn(0f, 1f),
+                            (off.y / boxSize.height).coerceIn(0f, 1f),
+                        )
+                    }
+                }
+            },
+    ) {
+        // 指示点
+        if (boxSize.width > 0) {
+            val cx = sat * boxSize.width
+            val cy = value * boxSize.height
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .offset { androidx.compose.ui.unit.IntOffset((cx - 20.dp.toPx() / 2).toInt(), (cy - 20.dp.toPx() / 2).toInt()) }
+                    .border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape)
+                    .background(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))), androidx.compose.foundation.shape.CircleShape),
+            )
+        }
+    }
+}
+
+/** 色相条 */
+@Composable
+private fun HueBar(hue: Float, modifier: Modifier = Modifier, onChange: (hue: Float) -> Unit) {
+    var w by remember { mutableStateOf(0) }
+    val hueColors = remember {
+        (0..360 step 60).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f))) }
+    }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(hueColors))
+            .onSizeChanged { w = it.width }
+            .pointerInput(Unit) {
+                detectTapGestures { off ->
+                    if (w > 0) onChange((off.x / w).coerceIn(0f, 1f) * 360f)
+                }
+            },
+    ) {
+        if (w > 0) {
+            Box(
+                Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset(((hue / 360f) * w - 4.dp.toPx()).toInt(), 0) }
+                    .width(8.dp).fillMaxHeight()
+                    .background(Color.White, RoundedCornerShape(4.dp)),
+            )
+        }
     }
 }
 
@@ -2668,4 +3171,91 @@ private fun AloudPlayerSheet(
             )
         }
     }
+}
+
+/** 阅读器底部音乐迷你条：上一首/播放暂停/下一首/循环 + 歌名。播时现，停时藏（由父组件按 hasTrack 控制显隐）。 */
+@Composable
+private fun ReaderMusicBar(
+    controller: com.yg.comic.music.MusicController,
+    state: com.yg.comic.music.MusicController.PlaybackState,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val track = state.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(textColor.copy(alpha = 0.08f))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                track?.title ?: "未在播放",
+                color = textColor.copy(alpha = 0.9f),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (state.durationMs > 0) {
+                Text(
+                    "${fmtMs(state.positionMs)} / ${fmtMs(state.durationMs)}",
+                    color = textColor.copy(alpha = 0.5f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { controller.prev(context) },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Filled.SkipPrevious, contentDescription = "上一首", tint = textColor, modifier = Modifier.size(22.dp)) }
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(50)).clickable { controller.toggle(context) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (state.playing) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
+                contentDescription = if (state.playing) "暂停" else "播放",
+                tint = textColor, modifier = Modifier.size(30.dp),
+            )
+        }
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { controller.next(context) },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Filled.SkipNext, contentDescription = "下一首", tint = textColor, modifier = Modifier.size(22.dp)) }
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { controller.toggleLoopMode() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (state.loopMode == com.yg.comic.music.MusicController.LoopMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                contentDescription = "循环模式", tint = textColor.copy(alpha = 0.7f), modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+private fun fmtMs(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(total / 60, total % 60)
+}
+
+/**
+ * 页级 LRU 缓存：按「章号 + 排版签名 + 章文本hash」缓存已排版页（List<NovelPage>，纯数据）。
+ * 目的：切回已看过的章、改设置再切回来、预加载触发当前章 remember 失效但排版未变时，直接命中不重排。
+ * 容量 8 章，够覆盖最近来回翻的窗口；每章页数据为文本级，内存开销小。
+ * 线程安全：缓存读写都在 Compose 组合线程（remember 内），简单加锁兜底以防其他线程误用。
+ */
+private object NovelPageCache {
+    private const val MAX = 8
+    private val map = object : LinkedHashMap<String, List<NovelPage>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<NovelPage>>?): Boolean = size > MAX
+    }
+    @Synchronized fun get(key: String): List<NovelPage>? = map[key]
+    @Synchronized fun put(key: String, value: List<NovelPage>) { map[key] = value }
+    @Synchronized fun clear() = map.clear()
 }

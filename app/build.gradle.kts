@@ -6,17 +6,19 @@ plugins {
 
 android {
     namespace = "com.yg.comic"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.yg.comic"
-        minSdk = 26
+        minSdk = 33 // This internal build uses the RC02 blur library.
         targetSdk = 35
-        versionCode = 350
-        versionName = "0.1.350"
+        versionCode = 357
+        versionName = "0.1.357"
         vectorDrawables { useSupportLibrary = true }
         ndk {
-            // 发布包只带真机 arm64；本地模拟器实测时传 -PincludeEmulatorAbi 加回 x86_64。
+            // 闁告瑦鍨电粩鐑藉礌閸涱厼娑ч悽顖ゅ濠€锟犲嫉?arm64闁挎稒绋掑﹢浼村捶閻楀煬渚€骞忛悢閿嬬彜閻庡湱鍋炵粊鎾籍閺堢數鐐?-PincludeEmulatorAbi 闁告梻濮村ú?x86_64闁?
             abiFilters += if (project.hasProperty("includeEmulatorAbi")) {
                 listOf("arm64-v8a", "x86_64")
             } else {
@@ -52,11 +54,18 @@ android {
             applicationIdSuffix = ".debug"
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // 涓庢寮?绉佷粨鍖呭彲鍏卞瓨鐨勭嫭绔嬫祴璇曞寘锛歛pplicationId=com.yg.comic.test銆乿ersionName 杩藉姞 -test銆?
+        create("coexist") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+        }
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        // RC02's public miuix-nav Kotlin DSL inlines JVM 21 bytecode into the app.
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     buildFeatures {
@@ -74,7 +83,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
     }
 }
 
@@ -94,26 +103,32 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
+    implementation(libs.androidx.webkit)
     constraints { implementation(libs.guava.android) }
 
     implementation(libs.miuix.ui)
     implementation(libs.miuix.preference)
+    implementation(libs.miuix.blur)
+    implementation(libs.miuix.glass)
+    implementation(libs.miuix.nav)
     implementation(libs.material.kolor)
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.serialization.json.okio)
-    // Mihon/Tachiyomi 扩展通过 parentFirstPrefixes(kotlinx./rx.)向宿主要这两个家族的类；
-    // 扩展 APK 自身不打包，宿主缺就 NoClassDefFoundError（mangamillion 缺 ProtoNumber 实测崩）。
+    // Mihon/Tachiyomi 闁圭鏅涢惈宥夋焻濮樺磭绠?parentFirstPrefixes(kotlinx./rx.)闁告碍鍨甸鏍ㄧ▔閺勫浚娲ｉ弶鈺傜懁鐞氳鲸绋夐鍕靛晙闁哄啫绻掑▓鎴犵尵娴兼瑧骞?
+    // 闁圭鏅涢惈?APK 闁煎浜ｉ棅鈺傜▔瀹ュ棗鈪甸柛鏍ф嫅缁辨繄鈧懓銇樼€靛瞼绱撻崫鍕殤 NoClassDefFoundError闁挎稑娼癮ngamillion 缂?ProtoNumber 閻庡湱鍋炵粊鏉戠暦閳哄绀嗛柕?
     implementation(libs.kotlinx.serialization.protobuf)
     implementation(libs.rx.java)
 
-    // Mihon/Tachiyomi 扩展运行环境（扩展 APK 运行时依赖这些真实实现，不能用编译期 stub）
+    // Mihon/Tachiyomi 闁圭鏅涢惈宥嗘交閹邦垼鏀介柣婊庡灠椤ｃ劑鏁嶉崼鐔封挅閻?APK 閺夆晜鍔橀、鎴﹀籍閺堢數璐╅悹褎鐗炵换鏍ㄧ濞戞碍鍩傞悗鍦仜閻ゅ嫰鎮崇敮顔剧濞戞挸绉烽崗姗€鎮介妸褏妞介悹鍥ㄥ灦濠€?stub闁?
     implementation(libs.okhttp)
     implementation(libs.okhttp.brotli)
-    // okhttp-zstd 只保留 okhttp3.zstd.Zstd 这个类，Mihon 扩展按类名引用它；
-    // 排除 zstd-kmp native：libzstd-kmp.so 在部分真机会在 createJniZstd 时 abort。
+    // okhttp-zstd 闁告瑯浜欑换姘舵偩?okhttp3.zstd.Zstd 閺夆晜鐟ら柌婊呯尵娴兼瑧绀塎ihon 闁圭鏅涢惈宥夊箰婢跺矁顫﹂柛姘Т缁扁晠鎮介妸銉ф殜闁?
+    // 闁圭儤甯″▍?zstd-kmp native闁挎稒顒bzstd-kmp.so 闁革负鍔戦崕鎾礆閸℃瑦鍩傞柡鍫ｆ〃缁变即宕?createJniZstd 闁?abort闁?
     implementation(libs.okhttp.zstd) {
         exclude(group = "com.squareup.zstd")
     }
@@ -134,6 +149,7 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
 
 
 

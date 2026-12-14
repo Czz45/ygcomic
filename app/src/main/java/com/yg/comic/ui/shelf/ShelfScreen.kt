@@ -15,7 +15,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -32,6 +31,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.runtime.*
@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -53,16 +54,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yg.comic.R
+import com.yg.comic.anime.AnimeShelfEntry
 import com.yg.comic.anime.AnimeShelfStore
+import com.yg.comic.ui.ShelfReaderRoute
 import com.yg.comic.ui.anime.AnimeShelfCard
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.launch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.yg.comic.music.MusicScanner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
@@ -75,14 +77,67 @@ import com.yg.comic.sr.preload.SrDiskCache
 import com.yg.comic.sr.preload.PreloadSrQueue
 import com.yg.comic.sr.preload.SrProgressStore
 import com.yg.comic.sr.preload.SrState
+import com.yg.comic.ui.components.ContentTypeTabs
 import com.yg.comic.ui.components.DialogActions
-import com.yg.comic.ui.components.LargeTitle
 import top.yukonga.miuix.kmp.basic.*
-import top.yukonga.miuix.kmp.window.WindowCascadingListPopup
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassPopupAnchor
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.GlassTransformPopup
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
 import top.yukonga.miuix.kmp.window.WindowDialog
 
-private val FILTERS = listOf("全部", "漫画", "小说", "短剧", "音乐")
-private const val ANIME_FILTER = "番剧"
+internal class ShelfFilterMenu(val anchor: GlassPopupAnchor) {
+    var show by mutableStateOf(false)
+        private set
+    fun open() { show = true }
+
+    fun dismiss() { show = false }
+}
+
+@Composable
+internal fun rememberShelfFilterMenu(): ShelfFilterMenu {
+    val anchor = rememberGlassPopupAnchor()
+    return remember(anchor) { ShelfFilterMenu(anchor) }
+}
+
+@Composable
+internal fun BoxScope.ShelfFilterOverlay(menu: ShelfFilterMenu, vm: ShelfViewModel, backdrop: Backdrop?) {
+    val sort by vm.sort.collectAsState()
+    val path by vm.path.collectAsState()
+    val folderSorts by vm.folderSorts.collectAsState()
+    val currentFolder = path.lastOrNull()?.first
+    GlassTransformPopup(
+        show = menu.show,
+        onDismissRequest = menu::dismiss,
+        anchor = menu.anchor,
+        backdrop = backdrop,
+        anchorContent = { Icon(Icons.Filled.FilterList, contentDescription = null) },
+    ) {
+        if (currentFolder != null) {
+            // 316：在文件夹内，排序菜单作用于该文件夹自己的设置（默认自然排序）。
+            val cur = folderSorts[currentFolder] ?: FolderSortMode.NATURAL
+            FolderSortMode.entries.forEach { m ->
+                GlassPopupItem(text = m.label, selected = m == cur, onClick = { vm.setFolderSort(currentFolder, m); menu.dismiss() })
+            }
+        } else {
+            // 顶层：全局排序（最近 / 自然 / 文件名）。
+            SortMode.entries.forEach { m ->
+                GlassPopupItem(text = m.label, selected = m == sort, onClick = { vm.setSort(m); menu.dismiss() })
+            }
+        }
+    }
+}
 
 /**
  * 书架网格的一层快照。作为文件夹飞出 AnimatedContent 的 targetState：
@@ -95,6 +150,7 @@ private data class ShelfLayer(
     val books: List<Book>,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShelfScreen(
     repo: BookRepository,
@@ -103,20 +159,24 @@ internal fun ShelfScreen(
     vm: ShelfViewModel = viewModel { ShelfViewModel(repo, store) },
     animeShelf: AnimeShelfStore,
     onOpenAnime: (String) -> Unit,
+    bottomClearance: Dp,
+    filterMenu: ShelfFilterMenu,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    shelfBackEnabled: Boolean = true,
+    openReaderFromShelf: ((ShelfReaderRoute.Book) -> Unit)? = null,
 ) {
     val collections by vm.collections.collectAsState()
     val books by vm.books.collectAsState()
     val path by vm.path.collectAsState()
     val filter by vm.filter.collectAsState()
     val sort by vm.sort.collectAsState()
+    val folderSorts by vm.folderSorts.collectAsState()
     val animeEntries by animeShelf.entries.collectAsStateWithLifecycle()
-    val animeLabel = stringResource(R.string.anime_shelf_filter)
-    val animeOnly = filter == ANIME_FILTER
+    val animeOnly = filter == SHELF_ANIME_CONTENT
     val sortedAnime = remember(animeEntries, sort) {
         when (sort) {
-            SortMode.NATURAL -> animeEntries.sortedWith(compareBy(NaturalOrder) { it.title.lowercase() })
+            SortMode.RECENT, SortMode.NATURAL -> animeEntries.sortedWith(compareBy(NaturalOrder) { it.title.lowercase() })
             SortMode.FILE_NAME -> animeEntries.sortedBy { it.title }
         }
     }
@@ -133,204 +193,271 @@ internal fun ShelfScreen(
         derivedStateOf { ShelfLayer(path.lastOrNull()?.first, collections, books) }
     }
 
-    var showFilter by remember { mutableStateOf(false) }
-    // 弹窗展开时漏斗按钮淡出隐藏，关闭后恢复原样（回去一样）。
-    // 淡出要赶在弹窗放大盖住按钮之前完成（弹窗 spring 展开约 300ms），否则看不到过程；
-    // 90ms 在弹窗展开早期就淡完，能看见按钮先消失。
-    val filterBtnAlpha by animateFloatAsState(
-        targetValue = if (showFilter) 0f else 1f,
-        animationSpec = tween(90),
-        label = "filterBtnAlpha",
-    )
-    // 弹窗定位器：让弹窗右上角盖住漏斗按钮本身（顶边贴按钮顶、右缘贴按钮右缘），
-    // 不再落在按钮下方。只用位置，不碰库内部动画。
-    val filterPopupPositioner = object : PopupPositionProvider {
-        override fun calculatePosition(
-            anchorBounds: IntRect,
-            windowBounds: IntRect,
-            layoutDirection: LayoutDirection,
-            popupContentSize: IntSize,
-            popupMargin: IntRect,
-            alignment: PopupPositionProvider.Align,
-        ): IntOffset {
-            val x = anchorBounds.right - popupContentSize.width - popupMargin.right
-            val y = anchorBounds.top - popupMargin.top
-            return IntOffset(x, y)
-        }
-        override fun getMargins(): PaddingValues = PaddingValues(0.dp)
-    }
     var longPressBook by remember { mutableStateOf<Book?>(null) }
     var longPressCollection by remember { mutableStateOf<ComicCollection?>(null) }
+    var longPressAnime by remember { mutableStateOf<AnimeShelfEntry?>(null) }
     var renameCollection by remember { mutableStateOf<ComicCollection?>(null) }
     var renameText by remember { mutableStateOf("") }
     var mergeMode by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<Long>() }
-    val showAnime = !mergeMode && (animeOnly || filter == "全部")
-    val visibleFilters = if (path.isEmpty() && !mergeMode) FILTERS + ANIME_FILTER else FILTERS
+    // 「＋」添加菜单：导入书籍 / 添加歌曲文件夹
+    var showAddMenu by remember { mutableStateOf(false) }
+    val addScope = rememberCoroutineScope()
+    val musicCtx = LocalContext.current
+    var musicScanMsg by remember { mutableStateOf<String?>(null) }
+    val musicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            addScope.launch {
+                musicScanMsg = "扫描中…"
+                runCatching {
+                    musicCtx.contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                val existing = repo.musicTracksSnapshot()
+                val start = (existing.maxOfOrNull { it.sortIndex } ?: -1) + 1
+                val found = runCatching { MusicScanner.scan(musicCtx, uri, start) }.getOrDefault(emptyList())
+                if (found.isNotEmpty()) {
+                    repo.deleteMusicFolders(listOf(uri.toString()))
+                    repo.addMusicTracks(found)
+                    musicScanMsg = "已添加 ${found.size} 首到音乐页"
+                } else {
+                    musicScanMsg = "该文件夹未找到音频文件"
+                }
+            }
+        }
+    }
+    val showAnime = !mergeMode && (animeOnly || filter == SHELF_ALL_CONTENT)
+    val contentTypes = remember(globalBooks, path.isEmpty()) { shelfContentTypes(globalBooks, path.isEmpty()) }
+    LaunchedEffect(contentTypes, filter) {
+        if (filter !in contentTypes) vm.setFilter(SHELF_ALL_CONTENT)
+    }
 
-    val anyDialog = longPressBook != null || longPressCollection != null || renameCollection != null
+    val anyDialog = longPressBook != null || longPressCollection != null || longPressAnime != null || renameCollection != null
     // 系统返回键：优先逐级退出合集树；到顶层时才交还给 NavController（不拦截）。
-    androidx.activity.compose.BackHandler(enabled = path.isNotEmpty() && !anyDialog && !mergeMode && !showFilter) {
+    androidx.activity.compose.BackHandler(enabled = shelfBackEnabled && path.isNotEmpty() && !anyDialog && !mergeMode && !filterMenu.show) {
         vm.navigateTo(path.size - 2)
     }
 
-    Scaffold { _ ->
-        Column(Modifier.fillMaxSize()) {
-            LargeTitle(
-                title = path.lastOrNull()?.second ?: "书架",
-                onBack = if (path.isNotEmpty()) ({ vm.navigateTo(path.size - 2) }) else null,
+    val supportsGlass = isRuntimeShaderSupported()
+    val shelfBackdrop = rememberLayerBackdrop()
+    val scrollBehavior = MiuixScrollBehavior()
+    var gridScrolled by remember(layer.folderId) { mutableStateOf(false) }
+    val hasAnimeCards = showAnime && path.isEmpty() && sortedAnime.isNotEmpty()
+    val hasGrid = if (animeOnly) hasAnimeCards else collections.isNotEmpty() || books.isNotEmpty() || hasAnimeCards
+    val title = path.lastOrNull()?.second ?: "资源库"
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0),
+        topBar = {
+            GlassTopAppBar(
+                title = title,
+                isContentScrolled = hasGrid && gridScrolled,
+                progressiveBlur = true,
+                backdrop = shelfBackdrop.takeIf { supportsGlass },
+                scrollBehavior = scrollBehavior,
+                defaultWindowInsetsPadding = false, // The route consumes horizontal safe insets.
+                // Consume a stable top inset inside the glass host so its blur still covers the status area.
+                contentModifier = Modifier.windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Top)),
+                buttonSize = 48.dp,
+                navigationIcon = {
+                    if (path.isNotEmpty()) {
+                        GlassIconButton(onClick = { vm.navigateTo(path.size - 2) }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    }
+                },
                 actions = {
-                    IconButton(onClick = { nav.navigate("tts_settings") }) {
+                    GlassIconButton(onClick = { nav.navigate("tts_settings") }) {
                         Icon(Icons.Filled.RecordVoiceOver, contentDescription = "朗读设置")
                     }
-                    // 筛选按钮：按压往展开方向（下方）轻微位移 + 以按钮中心为圆心的圆形揭示反馈。
-                    // 弹窗作为本 Box 的子节点，锚点即按钮本身，弹窗挂在按钮正下方。
-                    Box(contentAlignment = Alignment.Center) {
-                        IconButton(
-                            onClick = { showFilter = true },
-                            modifier = Modifier.graphicsLayer(alpha = filterBtnAlpha),
-                        ) {
-                            Icon(Icons.Filled.FilterList, contentDescription = "筛选排序")
-                        }
-                        // 换回 miuix 原生级联弹窗：展开/收起动画由库内部驱动（spring 缩放 + clip 揭示 + 淡入），
-                        // 与澎湃一致。Window 版走 Dialog 窗口层，不依赖 Scaffold/MiuixPopupHost，绕开旧版贴底坑；
-                        // 锚点即本 Box（按钮位置），Align.End 贴按钮右侧、向左下展开。
-                        WindowCascadingListPopup(
-                            show = showFilter,
-                            entries = listOf(
-                                DropdownEntry(items = visibleFilters.map { f ->
-                                    DropdownItem(text = if (f == ANIME_FILTER) animeLabel else f, selected = f == filter, onClick = {
-                                        vm.setFilter(f); showFilter = false
-                                    })
-                                }),
-                                DropdownEntry(items = SortMode.entries.map { m ->
-                                    DropdownItem(text = m.label, selected = m == sort, onClick = {
-                                        vm.setSort(m); showFilter = false
-                                    })
-                                }),
-                            ),
-                            onDismissRequest = { showFilter = false },
-                            popupPositionProvider = filterPopupPositioner,
-                            alignment = PopupPositionProvider.Align.End,
-                            enableWindowDim = false,
+                    Spacer(Modifier.width(6.dp))
+                    GlassIconButton(
+                        onClick = filterMenu::open,
+                        modifier = Modifier.glassPopupAnchor(filterMenu.anchor, cornerRadius = 24.dp, floating = true),
+                    ) {
+                        Icon(
+                            Icons.Filled.FilterList,
+                            contentDescription = "排序",
+                            modifier = Modifier.glassPopupAnchorContent(filterMenu.anchor),
                         )
                     }
-                    IconButton(onClick = { nav.navigate("import") }) {
-                        Icon(Icons.Filled.Add, contentDescription = "导入")
+                    Spacer(Modifier.width(6.dp))
+                    GlassIconButton(onClick = { showAddMenu = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = "添加")
+                    }
+                },
+                bottomContent = {
+                    if (!mergeMode) {
+                        ContentTypeTabs(contentTypes, filter, onSelect = { vm.setFilter(it) })
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("已选 ${selected.size} 本", modifier = Modifier.weight(1f))
+                            TextButton(text = "取消", onClick = { mergeMode = false; selected.clear() })
+                            Button(onClick = {
+                                if (selected.size >= 2) vm.merge(selected.toList(), "合并漫画") { id ->
+                                    mergeMode = false; selected.clear()
+                                }
+                            }) { Text("合并") }
+                        }
                     }
                 },
             )
-
-            if (mergeMode) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("已选 ${selected.size} 本", modifier = Modifier.weight(1f))
-                    TextButton(text = "取消", onClick = { mergeMode = false; selected.clear() })
-                    Button(onClick = {
-                        if (selected.size >= 2) vm.merge(selected.toList(), "合并漫画") { id ->
-                            mergeMode = false; selected.clear()
-                        }
-                    }) { Text("合并") }
+        },
+    ) { padding ->
+        Box(
+            Modifier.fillMaxSize()
+                .then(if (supportsGlass) Modifier.layerBackdrop(shelfBackdrop) else Modifier)
+                .background(MiuixTheme.colorScheme.surface),
+        ) {
+            if (animeOnly && !hasAnimeCards) {
+                Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = bottomClearance), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.anime_shelf_empty))
                 }
-            }
-
-            Box(Modifier.fillMaxSize().weight(1f)) {
-                val hasAnimeCards = showAnime && path.isEmpty() && sortedAnime.isNotEmpty()
-                if (animeOnly && !hasAnimeCards) {
-                    Text(stringResource(R.string.anime_shelf_empty), Modifier.align(Alignment.Center))
-                } else if (!animeOnly && collections.isEmpty() && books.isEmpty() && !hasAnimeCards) {
+            } else if (!animeOnly && collections.isEmpty() && books.isEmpty() && !hasAnimeCards) {
+                Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = bottomClearance)) {
                     EmptyShelf(onImport = { nav.navigate("import") })
-                } else {
-                    // 文件夹飞出：以当前文件夹 id（顶层为 null）作 AnimatedContent 的 key。
-                    // 切换时旧文件夹的合集卡片与新文件夹的书卡短暂同场、各有 scope，
-                    // 同 book id 的封面用 folder-* key 自动算轨迹飞到对应位置，返回收回。
-                    AnimatedContent(
-                        targetState = layer,
-                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(220)) },
-                        // 只在文件夹层级真正切换时才转场：books/collections 是异步加载的，
-                        // 先到的那个让 layer 内容变化、folderId 却没变（首次进 APP 就是这种），
-                        // 若按整个 layer 判等会误触发整页淡入 + tilt 旋转的"小动画"。
-                        contentKey = { it.folderId },
-                        label = "folderFly",
-                    ) { targetLayer ->
-                        val acScope = this  // AnimatedContent 的 scope，供 folder-* sharedBounds 配对
-                        // 用快照里的数据，退出端保留了进文件夹前的旧合集卡片，旧封面才存在、才飞得起来。
-                        val layerCollections = if (animeOnly) emptyList() else targetLayer.collections
-                        val layerBooks = if (animeOnly) emptyList() else targetLayer.books
-                        val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(
-                            initialFirstVisibleItemIndex = vm.gridIndex,
-                            initialFirstVisibleItemScrollOffset = vm.gridOffset,
-                        )
-                        // 离开书架（进阅读器/导入）时记下滚动位置，返回后按此恢复，避免回跳。
-                        androidx.compose.runtime.DisposableEffect(Unit) {
-                            onDispose {
-                                vm.gridIndex = gridState.firstVisibleItemIndex
-                                vm.gridOffset = gridState.firstVisibleItemScrollOffset
+                }
+            } else {
+                // 文件夹飞出：以当前文件夹 id（顶层为 null）作 AnimatedContent 的 key。
+                // 切换时旧文件夹的合集卡片与新文件夹的书卡短暂同场、各有 scope，
+                // 同 book id 的封面用 folder-* key 自动算轨迹飞到对应位置，返回收回。
+                AnimatedContent(
+                    targetState = layer,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(220)) },
+                    // 只在文件夹层级真正切换时才转场：books/collections 是异步加载的，
+                    // 先到的那个让 layer 内容变化、folderId 却没变（首次进 APP 就是这种），
+                    // 若按整个 layer 判等会误触发整页淡入 + tilt 旋转的"小动画"。
+                    contentKey = { it.folderId },
+                    label = "folderFly",
+                ) { targetLayer ->
+                    val acScope = this  // AnimatedContent 的 scope，供 folder-* sharedBounds 配对
+                    // 用快照里的数据，退出端保留了进文件夹前的旧合集卡片，旧封面才存在、才飞得起来。
+                    val layerCollections = if (animeOnly) emptyList() else targetLayer.collections
+                    val layerBooks = if (animeOnly) emptyList() else targetLayer.books
+                    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(
+                        initialFirstVisibleItemIndex = vm.gridIndex,
+                        initialFirstVisibleItemScrollOffset = vm.gridOffset,
+                    )
+                    // 离开书架（进阅读器/导入）时记下滚动位置，返回后按此恢复，避免回跳。
+                    androidx.compose.runtime.DisposableEffect(Unit) {
+                        onDispose {
+                            vm.gridIndex = gridState.firstVisibleItemIndex
+                            vm.gridOffset = gridState.firstVisibleItemScrollOffset
+                        }
+                    }
+                    val activeLayer = targetLayer.folderId == layer.folderId
+                    if (activeLayer) {
+                        LaunchedEffect(gridState, layer.folderId) {
+                            snapshotFlow { gridState.canScrollBackward }.collect { gridScrolled = it }
+                        }
+                    }
+                    // 首次加载归顶：进入书架时 books/collections 是异步从空填充的（WhileSubscribed 初值空）。
+                    // 数据未齐时网格建在空列表上、分多批到达会让首屏停在中途（不是顶部）。
+                    // 仅当"没有用户真实保存的滚动位置"（gridIndex==0，即首次/刚清空）时，
+                    // 在活跃层数据由空转非空那一刻强制回到顶部一次；用户后续滑动/返回恢复不受影响。
+                    val layerItemCount = when {
+                        animeOnly -> sortedAnime.size
+                        targetLayer.folderId == null -> layerCollections.size + layerBooks.size
+                        else -> layerBooks.size
+                    }
+                    if (activeLayer && vm.gridIndex == 0 && vm.gridOffset == 0) {
+                        LaunchedEffect(gridState, layerItemCount, layer.folderId) {
+                            if (layerItemCount > 0 && gridState.firstVisibleItemIndex != 0) {
+                                gridState.scrollToItem(0)
                             }
                         }
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Adaptive(minSize = 116.dp),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(layerCollections, key = { "c${it.id}" }) { c ->
-                                // 预览书用与进入文件夹后书列表完全相同的 filter + sort，
-                                // 保证合集中的前 3 本 == 进入后列表的前 3 本，key 配对得上、飞到正确位置。
-                                val previewBooks = globalBooks.filter { it.collectionId == c.id }
-                                    .let { l -> if (filter == "全部") l else l.filter { b -> b.mediaType.label == filter } }
-                                    .let { l -> when (sort) {
-                                        SortMode.NATURAL -> l.sortedWith(compareBy(NaturalOrder) { it.title.lowercase() })
-                                        SortMode.FILE_NAME -> l.sortedBy { it.title }
-                                    } }
-                                    .take(3)
-                                CollectionCard(
-                                    c = c, previewBooks = previewBooks,
-                                    onClick = { vm.enter(c.id, c.name) },
-                                    onLongPress = { longPressCollection = c },
+                    }
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = 116.dp),
+                        modifier = if (activeLayer) {
+                            Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection)
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                        // Content padding scrolls away; a parent top padding would clip covers before the blur.
+                        contentPadding = PaddingValues(
+                            start = 12.dp, top = padding.calculateTopPadding() + 12.dp,
+                            end = 12.dp, bottom = bottomClearance + 12.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val slots: List<ShelfSlot> = when {
+                            animeOnly -> orderShelfSlots(
+                                emptyList(), emptyList(), sortedAnime, globalBooks, progressMap, sort, folderSorts,
+                            )
+                            targetLayer.folderId == null -> orderShelfSlots(
+                                layerCollections, layerBooks,
+                                if (showAnime) sortedAnime else emptyList(),
+                                globalBooks, progressMap, sort, folderSorts,
+                            )
+                            else -> layerBooks.map { ShelfSlot.BookSlot(it, bookRecent(it, progressMap[it.id])) }
+                        }
+                        // 文件夹飞出只在"文件夹前面 3 本"用 folder-* key，rank 是书在本层的名次。
+                        val bookRank: Map<Long, Int> = slots.filterIsInstance<ShelfSlot.BookSlot>()
+                            .mapIndexed { i, s -> s.book.id to i }.toMap()
+                        items(slots, key = { it.key }) { slot ->
+                            when (slot) {
+                                is ShelfSlot.Folder -> CollectionCard(
+                                    c = slot.collection, previewBooks = slot.preview,
+                                    onClick = { vm.enter(slot.collection.id, slot.collection.name) },
+                                    onLongPress = { longPressCollection = slot.collection },
                                     folderScope = acScope,
                                     folderSharedScope = sharedTransitionScope,
                                 )
-                            }
-                            itemsIndexed(layerBooks, key = { _, b -> "b${b.id}" }) { index, b ->
-                                BookCard(
-                                    book = b,
-                                    progress = progressMap[b.id],
-                                    srProgress = SrProgressStore.bookProgress(b.id),
-                                    isNetwork = networkBookIds.contains(b.id),
-                                    selected = selected.contains(b.id),
-                                    mergeMode = mergeMode,
-                                    onClick = {
-                                        if (mergeMode) {
-                                            if (selected.contains(b.id)) selected.remove(b.id) else selected.add(b.id)
-                                        } else if (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL) {
-                                            nav.navigate("reader/${b.id}")
-                                        } else {
-                                            nav.navigate("placeholder/${b.mediaType.name}")
-                                        }
-                                    },
-                                    onLongPress = { longPressBook = b },
-                                    sharedTransitionScope = sharedTransitionScope,
-                                    animatedVisibilityScope = animatedVisibilityScope,
-                                    // 只给前三项绑文件夹飞出 key，避免同一 key 在列表里出现多份
-                                    folderScope = if (index < 3) acScope else null,
-                                    folderSharedScope = if (index < 3) sharedTransitionScope else null,
-                                    // 与合集卡片那叠的层级严格对应：第 1 项 10、第 2 项 9、第 3 项 8
-                                    folderZIndex = when (index) {
-                                        0 -> 10f
-                                        1 -> 9f
-                                        else -> 8f
-                                    },
-                                )
-                            }
-                            if (showAnime && targetLayer.folderId == null) {
-                                items(sortedAnime, key = { "anime:${it.key}" }) { entry ->
-                                    AnimeShelfCard(entry) { onOpenAnime(entry.key) }
+                                is ShelfSlot.BookSlot -> {
+                                    val b = slot.book
+                                    val index = bookRank[b.id] ?: 0
+                                    val expansionRoute = if (openReaderFromShelf != null && activeLayer && !mergeMode &&
+                                        (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL)
+                                    ) ShelfReaderRoute.Book(b.id) else null
+                                    BookCard(
+                                        book = b,
+                                        progress = progressMap[b.id],
+                                        srProgress = SrProgressStore.bookProgress(b.id),
+                                        isNetwork = networkBookIds.contains(b.id),
+                                        selected = selected.contains(b.id),
+                                        mergeMode = mergeMode,
+                                        onClick = {
+                                            if (mergeMode) {
+                                                if (selected.contains(b.id)) selected.remove(b.id) else selected.add(b.id)
+                                            } else if (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL) {
+                                                vm.markOpenedDeferred(b.id) // 325：延迟记最近，避开打开瞬间的书架重排
+                                                if (expansionRoute != null) {
+                                                    openReaderFromShelf?.invoke(expansionRoute)
+                                                } else if (activeLayer) {
+                                                    nav.navigate("reader/${b.id}")
+                                                }
+                                            } else {
+                                                nav.navigate("placeholder/${b.mediaType.name}")
+                                            }
+                                        },
+                                        onLongPress = { longPressBook = b },
+                                        expansionRoute = expansionRoute,
+                                        sharedTransitionScope = sharedTransitionScope,
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        // 只给前三项绑文件夹飞出 key，避免同一 key 在列表里出现多份
+                                        folderScope = if (index < 3) acScope else null,
+                                        folderSharedScope = if (index < 3) sharedTransitionScope else null,
+                                        // 与合集卡片那叠的层级严格对应：第 1 项 10、第 2 项 9、第 3 项 8
+                                        folderZIndex = when (index) {
+                                            0 -> 10f
+                                            1 -> 9f
+                                            else -> 8f
+                                        },
+                                    )
                                 }
+                                is ShelfSlot.Anime -> AnimeShelfCard(
+                                    slot.entry,
+                                    onOpen = { onOpenAnime(slot.entry.key) },
+                                    onLongPress = { longPressAnime = slot.entry },
+                                    expansionRoute = ShelfReaderRoute.Anime(slot.entry.key),
+                                )
                             }
                         }
                     }
@@ -344,6 +471,7 @@ internal fun ShelfScreen(
         val srProg = SrProgressStore.bookProgress(b.id)
         BookActionSheet(
             book = b,
+            backdrop = shelfBackdrop.takeIf { supportsGlass },
             srTouched = srProg.total > 0 || srProg.state != SrState.IDLE,
             srState = srProg.state,
             onDismiss = { longPressBook = null },
@@ -397,6 +525,16 @@ internal fun ShelfScreen(
         )
     }
 
+    longPressAnime?.let { e ->
+        AnimeShelfActionSheet(
+            entry = e,
+            onDismiss = { longPressAnime = null },
+            onOpen = { longPressAnime = null; onOpenAnime(e.key) },
+            onClearProgress = { animeShelf.clearProgress(e.key); longPressAnime = null },
+            onRemove = { animeShelf.remove(e.key); longPressAnime = null },
+        )
+    }
+
     renameCollection?.let { c ->
         WindowDialog(
             show = true,
@@ -426,6 +564,67 @@ internal fun ShelfScreen(
             }
         }
     }
+
+    // 「＋」添加菜单：导入书籍 / 添加歌曲文件夹（歌单进独立音乐页，不混书架书籍）
+    OverlayDialog(
+        show = showAddMenu,
+        title = "添加",
+        onDismissRequest = { showAddMenu = false },
+    ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(modifier = Modifier.fillMaxWidth(), onClick = {
+                showAddMenu = false
+                nav.navigate("import")
+            }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Book, contentDescription = null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("导入书籍", fontSize = MiuixTheme.textStyles.body1.fontSize)
+                        Text("ZIP / PDF / TXT / 图片文件夹", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth(), onClick = {
+                showAddMenu = false
+                musicFolderPicker.launch(null)
+            }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("添加歌曲文件夹", fontSize = MiuixTheme.textStyles.body1.fontSize)
+                        Text("递归扫描文件夹内音频，进「音乐」页", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+            }
+        }
+    }
+
+    // 扫描结果提示（短暂显示）
+    val scanMsg = musicScanMsg
+    if (scanMsg != null) {
+        LaunchedEffect(scanMsg) {
+            kotlinx.coroutines.delay(2600)
+            musicScanMsg = null
+        }
+        OverlayDialog(
+            show = true,
+            title = "音乐",
+            summary = scanMsg,
+            onDismissRequest = { musicScanMsg = null },
+        ) {
+            TextButton(text = "知道了", onClick = { musicScanMsg = null }, modifier = Modifier.fillMaxWidth())
+        }
+    }
 }
 
 @Composable
@@ -433,11 +632,11 @@ private fun EmptyShelf(onImport: () -> Unit) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.Filled.LocalLibrary, contentDescription = null, modifier = Modifier.size(64.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Spacer(Modifier.height(16.dp))
-        Text("书架还是空的", fontSize = MiuixTheme.textStyles.title4.fontSize)
+        Text("资源库还是空的", fontSize = MiuixTheme.textStyles.title4.fontSize)
         Spacer(Modifier.height(8.dp))
         Text("添加来源文件夹或导入漫画开始阅读", fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onImport) { Text("导入漫画") }
+        Button(onClick = onImport, colors = ButtonDefaults.buttonColorsPrimary()) { Text("导入漫画") }
     }
 }
 
@@ -445,6 +644,7 @@ private fun EmptyShelf(onImport: () -> Unit) {
 @Composable
 private fun BookActionSheet(
     book: Book,
+    backdrop: Backdrop?,
     srTouched: Boolean,
     srState: String,
     onDismiss: () -> Unit,
@@ -459,9 +659,9 @@ private fun BookActionSheet(
 ) {
     // 超分管理二级菜单：点标题才展开，不再一点就开跑
     var srExpanded by remember { mutableStateOf(false) }
-    // WindowDialog 走独立 Dialog 窗口层，画在悬浮 tab 之上，不被底部 tab 盖住。
-    WindowDialog(show = true, title = book.title, onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    // The root Scaffold popup host draws above the shelf tabs and does not measure with the grid.
+    GlassDialog(show = true, title = book.title, backdrop = backdrop, onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
             ActionRow(
                 icon = if (book.favorite) Icons.Filled.Star else Icons.Filled.StarBorder,
                 label = if (book.favorite) "取消收藏" else "收藏",
@@ -531,20 +731,17 @@ private fun ActionRow(
     trailingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    BasicComponent(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)),
+        onClick = onClick,
+        role = androidx.compose.ui.semantics.Role.Button,
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        startAction = { Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp)) },
+        endActions = trailingIcon?.let { arrow ->
+            { Icon(arrow, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp)) }
+        },
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-        Text(label, fontSize = MiuixTheme.textStyles.body1.fontSize, color = tint, modifier = Modifier.weight(1f))
-        if (trailingIcon != null) {
-            Icon(trailingIcon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        }
+        Text(label, style = MiuixTheme.textStyles.body1, color = tint)
     }
 }
 
@@ -628,6 +825,7 @@ private fun BookCard(
     mergeMode: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
+    expansionRoute: ShelfReaderRoute.Book? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     // 文件夹飞出：用 AnimatedContent 自己的 scope，与合集卡片封面按 book id 配对
@@ -639,7 +837,14 @@ private fun BookCard(
 ) {
     // 封面展开共享元素：书架封面与阅读页根容器绑同一个 key，返回自动收回。
     // sharedBounds 是 SharedTransitionScope 的成员扩展，必须在 with(scope) 内调用，不能顶层 import。
-    val coverSharedModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+    val coverSharedModifier = if (expansionRoute != null) {
+        Modifier.navTransitionSource(
+            route = expansionRoute,
+            cornerRadius = 14.dp,
+            containerColor = MiuixTheme.colorScheme.surfaceVariant,
+            sourceKey = "shelf-cover-${book.id}",
+        )
+    } else if (sharedTransitionScope != null && animatedVisibilityScope != null) {
         with(sharedTransitionScope) {
             Modifier.sharedBounds(
                 rememberSharedContentState(key = "cover-${book.id}"),
@@ -665,6 +870,8 @@ private fun BookCard(
             )
         }
     } else Modifier
+    val currentClick by rememberUpdatedState(onClick)
+    val currentLongPress by rememberUpdatedState(onLongPress)
     // 取消外层圆角矩形底框：封面直接显示，整块可点击/长按；合并模式用细边框表示选中。
     Column(
         modifier = Modifier
@@ -672,7 +879,7 @@ private fun BookCard(
             .clip(RoundedCornerShape(14.dp))
             .border(if (selected) 2.dp else 0.dp, MiuixTheme.colorScheme.primary, RoundedCornerShape(14.dp))
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+                detectTapGestures(onTap = { currentClick() }, onLongPress = { currentLongPress() })
             },
     ) {
         Box {
@@ -690,23 +897,6 @@ private fun BookCard(
             // 超分进行中：封面边缘环绕彗尾微光（绘于封面之上、角标之下；完成即销毁）
             if (srProgress.state == SrState.RUNNING) {
                 SrAuraGlow()
-            }
-            // 网络书左上角"网"角标，和右下角媒体类型字形区分开
-            if (isNetwork) {
-                Box(
-                    Modifier.align(Alignment.TopStart).padding(6.dp).size(24.dp).clip(RoundedCornerShape(8.dp))
-                        .background(androidx.compose.ui.graphics.Color(0xFF2E7D32).copy(alpha = 0.9f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("网", color = androidx.compose.ui.graphics.Color.White, fontSize = MiuixTheme.textStyles.footnote2.fontSize)
-                }
-            }
-            Box(
-                Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp).clip(RoundedCornerShape(8.dp))
-                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.85f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(typeGlyph(book.mediaType), color = MiuixTheme.colorScheme.onPrimary, fontSize = MiuixTheme.textStyles.footnote2.fontSize)
             }
             if (book.favorite) {
                 Icon(Icons.Filled.Star, contentDescription = "收藏", tint = androidx.compose.ui.graphics.Color(0xFFFFD54F),
@@ -749,45 +939,39 @@ private fun BookCard(
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-            Spacer(Modifier.height(6.dp))
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                book.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                book.title,
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 fontSize = MiuixTheme.textStyles.body2.fontSize,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
-            // 进度区固定显示：已读显示百分比，未读显示「未读」占位，保证所有书卡片高度一致、网格对齐。
             val total = book.pageCount
             val read = progress?.pageIndex ?: 0
-            // 只要有进度记录就算已读（第1章 chapterIndex=0 也应显示已读，而非「未读」）。
-            // 网络小说没有 total（pageCount=0），但进度记的是章号，也要显示已读，不能写「未读」
-            val isNovel = progress?.extra == "novel"
-            val hasRead = progress != null && (total > 0 || isNovel)
-            val pct = if (total > 0) (((read + 1).toFloat() / total * 100).toInt()).coerceIn(0, 100) else 0
-            Spacer(Modifier.height(4.dp))
+            val status = when {
+                progress == null -> "未读"
+                progress.extra == "novel" -> "看到第 ${read + 1} 章"
+                total > 0 -> "已读 ${(((read + 1).toDouble() / total) * 100).toInt().coerceIn(0, 100)}%"
+                else -> "已读到第 ${read + 1} 页"
+            }
             Text(
-                when {
-                    isNovel -> "看到第 ${read + 1} 章"
-                    hasRead -> "已读 ${read + 1}/$total 页 · $pct%"
-                    else -> "未读"
-                },
+                status,
                 fontSize = MiuixTheme.textStyles.footnote2.fontSize,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(3.dp))
-            Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(MiuixTheme.colorScheme.surfaceVariant)) {
-                Box(Modifier.fillMaxWidth(if (hasRead) pct / 100f else 0f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(MiuixTheme.colorScheme.primary))
-            }
+            Text(
+                if (isNetwork) "网络 · ${book.mediaType.label}" else book.mediaType.label,
+                fontSize = MiuixTheme.textStyles.footnote2.fontSize,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
-}
-
-private fun typeGlyph(t: MediaType) = when (t) {
-    MediaType.COMIC -> "漫"
-    MediaType.NOVEL -> "书"
-    MediaType.SHORT_DRAMA -> "剧"
-    MediaType.AUDIO -> "音"
 }
 
 /** 长按合集的操作弹窗：重命名 / 删除 */
@@ -806,6 +990,29 @@ private fun CollectionActionSheet(
             ActionRow(
                 icon = Icons.Filled.DeleteOutline, label = "删除文件夹（书移到顶层）",
                 tint = MiuixTheme.colorScheme.error, onClick = onDelete,
+            )
+        }
+    }
+}
+
+/** 318：长按番剧条目的操作弹窗：打开 / 清除观看记录 / 移出书架。 */
+@Composable
+private fun AnimeShelfActionSheet(
+    entry: AnimeShelfEntry,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onClearProgress: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    WindowDialog(show = true, title = entry.title, onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            ActionRow(icon = Icons.Filled.PlayArrow, label = "打开观看", onClick = onOpen)
+            HorizontalDivider(Modifier.padding(horizontal = 4.dp))
+            ActionRow(icon = Icons.Filled.RestartAlt, label = "清除观看记录", onClick = onClearProgress)
+            HorizontalDivider(Modifier.padding(horizontal = 4.dp))
+            ActionRow(
+                icon = Icons.Filled.DeleteOutline, label = "移出书架",
+                tint = MiuixTheme.colorScheme.error, onClick = onRemove,
             )
         }
     }
