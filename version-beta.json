@@ -1,8 +1,8 @@
 {
-    "apk":  "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.357/YGComic-0.1.357-release.apk",
-    "version":  "0.1.357",
-    "code":  357,
-    "notes":  "## 0.1.357（测试版）\n\n- 阅读器：选字坐标懒预热——首屏先出正文，打开阅读不再卡打开动画（坐标首帧后后台补建，选字/搜索高亮随即可用）\n- 书架：首次加载完成后停在顶部（不再停在数据补齐前的中途位置）\n- 阅读器：分页 key 收敛，进章/翻章更跟手；页级 LRU 缓存，看过的章秒开；加载改为骨架屏（不再黑圈空转）",
-    "sha256":  "01b93124878a319b386dc59933af4802d82b06256c9b01719d2dfda7edb4b551",
-    "size":  38444450
+    "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.358/YGComic-0.1.358-release.apk",
+    "version": "0.1.358",
+    "code": 358,
+    "notes": "## 0.1.358（测试版）\n\n- 听书 tab 接入：复用书源浏览/搜索链路，书源新增音频类型（bookSourceType=1），分类→书→进阅读器\n- 修复检测不到更新：0.1.357 同版本号覆盖导致 isNewer 判否，本次回升 versionCode 358",
+    "sha256": "c0931b0b0ea38a8cb2935b054c82d6ac70f23ec86191f2f71024804315f65428",
+    "size": 38460834
 }
