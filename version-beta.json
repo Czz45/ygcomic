@@ -1,8 +1,8 @@
 {
-    "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.358/YGComic-0.1.358-release.apk",
-    "version": "0.1.358",
-    "code": 358,
-    "notes": "## 0.1.358（测试版）\n\n- 听书 tab 接入：复用书源浏览/搜索链路，书源新增音频类型（bookSourceType=1），分类→书→进阅读器\n- 修复检测不到更新：0.1.357 同版本号覆盖导致 isNewer 判否，本次回升 versionCode 358",
-    "sha256": "c0931b0b0ea38a8cb2935b054c82d6ac70f23ec86191f2f71024804315f65428",
+    "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.359/YGComic-0.1.359-release.apk",
+    "version": "0.1.359",
+    "code": 359,
+    "notes": "## 0.1.359（测试版）\n\n- 听书源并入精品书源包：按域名去重 126→55 条音频源（bookSourceType=1），新源为主合并旧版独有字段\n- source-plugin v1.2（versionCode 3）；app versionCode 359",
+    "sha256": "eed6b74506cae76fd4d01b07babea3b54c5f23020dca2ffb7e029482a528971d",
     "size": 38460834
 }
