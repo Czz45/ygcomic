@@ -779,7 +779,8 @@ class ReaderViewModel(
             }
 
             // 网络书（NOVEL + network_books 记录）：同样路由到小说阅读器
-            if (thisBook?.mediaType == MediaType.NOVEL) {
+            // AUDIOBOOK（听书源）：同样走小说阅读器（章节文本即正文，可配合自带朗读）
+            if (thisBook?.mediaType == MediaType.NOVEL || thisBook?.mediaType == MediaType.AUDIOBOOK) {
                 val net = runCatching { repo.networkBook(bookId) }.getOrNull()
                 if (net != null) {
                     _isTxt.value = true

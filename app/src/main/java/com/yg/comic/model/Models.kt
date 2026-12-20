@@ -5,7 +5,8 @@ enum class MediaType(val label: String) {
     COMIC("漫画"),
     NOVEL("小说"),
     SHORT_DRAMA("短剧"),
-    AUDIO("音乐");
+    AUDIO("音乐"),
+    AUDIOBOOK("听书");
 
     companion object {
         fun from(name: String?): MediaType = entries.find { it.name == name } ?: COMIC

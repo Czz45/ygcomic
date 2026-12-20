@@ -209,6 +209,9 @@ internal fun HomeScreen(
     // 与小说 tab 共用 vm 的 categories/books/selectedSourceId，所以切 tab 时重置到列表层，避免串数据。
     var comicView by rememberSaveable { mutableIntStateOf(0) }
     var comicKeyword by rememberSaveable { mutableStateOf("") }
+    // 听书 tab（selectedHomeTab==1）：和漫画 tab 同结构的三级钻取 0=听书源列表 / 1=选中源分类+书。
+    var audioView by rememberSaveable { mutableIntStateOf(0) }
+    var audioKeyword by rememberSaveable { mutableStateOf("") }
     // Mihon 浏览页筛选面板开关；切源/切页时清掉，避免上一个源的筛选悬空。
     var showMihonFilter by rememberSaveable { mutableStateOf(false) }
     // Mihon 浏览页「切换语言」下拉开关；同一插件下多个语言源在这里切换。
@@ -225,6 +228,7 @@ internal fun HomeScreen(
         selectedHomeTab = idx
         sourceView = 0
         comicView = 0
+        audioView = 0
         selectedGroupIdx = -1
         showSourceSheet = false
         vm.clearBrowseState()
@@ -238,6 +242,7 @@ internal fun HomeScreen(
     // 书源页里关掉（禁用）的源，首页不再显示。
     val browsableSourceIds by vm.browsableSourceIds.collectAsState()
     val comicBrowsableSourceIds by vm.comicBrowsableSourceIds.collectAsState()
+    val audioBrowsableSourceIds by vm.audioBrowsableSourceIds.collectAsState()
     // 首页只展示有可浏览分类的源；没有发现分类的源屏蔽掉。
     val novelSourceCandidates = remember(sources) { sources.filter { it.matchesSearchContent(0) } }
     val novelSources = remember(novelSourceCandidates, browsableSourceIds) {
@@ -256,6 +261,10 @@ internal fun HomeScreen(
             it.sourceType == 2 && it.enabled && it.id in comicBrowsableSourceIds &&
                 (it.originType.ifBlank { originTypeOf(it.subscribeUrl) }) == comicOrigin
         }
+    }
+    // 听书源：列出所有已启用的音频源（sourceType==1）。
+    val audioSources = remember(sources, audioBrowsableSourceIds) {
+        sources.filter { it.sourceType == 1 && it.enabled && it.id in audioBrowsableSourceIds }
     }
     // 上排「订阅源」分组（按订阅链接唯一分组），供首页二维筛选使用。
     val subscribeGroups = remember(novelSourceCandidates) { vm.subscribeGroups(novelSourceCandidates) }
@@ -320,6 +329,9 @@ internal fun HomeScreen(
     val sortedComicSources = remember(comicSources, netMap, autoSortEnabled) {
         vm.sortedSources(comicSources, netMap)
     }
+    val sortedAudioSources = remember(audioSources, netMap, autoSortEnabled) {
+        vm.sortedSources(audioSources, netMap)
+    }
     // Mihon 插件聚合列表：一个 packageName 一张卡，列表层与浏览页"切换语言"下拉共用。
     val mihonPluginGroups = remember(sortedComicSources) { vm.mihonPluginGroups(sortedComicSources) }
     // 343：「显示 18+」开关。默认关闭，关闭时隐藏含 NSFW/MIXED 源的 Mihon 插件；
@@ -351,11 +363,14 @@ internal fun HomeScreen(
     // 小说 tab 走 sourceView，漫画 tab（selectedHomeTab==2）走 comicView，按当前 tab 分流。
     // 书源抽屉和重命名弹窗交给它们各自的 onDismissRequest 处理，避免重复消费系统返回。
     androidx.activity.compose.BackHandler(
-        enabled = (sourceView != 0 || comicView != 0) && !showSourceSheet && renameTarget == null
+        enabled = (sourceView != 0 || comicView != 0 || audioView != 0) && !showSourceSheet && renameTarget == null
     ) {
         if (selectedHomeTab == 2) {
             // 漫画 tab：只有「漫画源列表(0) / 源内分类+书(1)」两层，钻取页返回回列表层。
             comicView = 0
+        } else if (selectedHomeTab == 1) {
+            // 听书 tab：同漫画，钻取页返回回听书源列表层。
+            audioView = 0
         } else {
             when (sourceView) {
                 1 -> sourceView = bookViewBack      // 选中源的分类/书页 → 回书源列表(0)或分类广场订阅源列表(5)
@@ -1072,6 +1087,147 @@ internal fun HomeScreen(
                                         SharedBookDetail.post(clicked)
                                         nav.navigate("book_detail")
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (selectedHomeTab == 1) {
+                // 听书 tab：列已启用的音频源（sourceType==1）→ 源内分类 → 书；搜索框只走听书源。
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().weight(1f),
+                    state = homeListState,
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    item { LargeTitle(title = "听书") }
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextField(
+                                value = audioKeyword,
+                                onValueChange = { audioKeyword = it },
+                                label = "搜索听书名 / 作者",
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    if (audioKeyword.isNotBlank()) {
+                                        nav.navigate("search?key=${android.net.Uri.encode(audioKeyword)}&sourceType=1")
+                                        keyboard?.hide()
+                                    }
+                                }),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                colors = ButtonDefaults.buttonColorsPrimary(),
+                                onClick = {
+                                    if (audioKeyword.isNotBlank()) {
+                                        nav.navigate("search?key=${android.net.Uri.encode(audioKeyword)}&sourceType=1")
+                                        keyboard?.hide()
+                                    }
+                                },
+                            ) { Text("搜索") }
+                        }
+                    }
+                    when (audioView) {
+                        0 -> {
+                            item {
+                                Text(
+                                    "听书源（${audioSources.size}）",
+                                    fontSize = MiuixTheme.textStyles.subtitle.fontSize,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            }
+                            items(sortedAudioSources, key = { it.id }) { src ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                    pressFeedbackType = PressFeedbackType.Sink,
+                                    onClick = { vm.selectSource(src); audioView = 1 },
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        HomeSourceIcon(src.name, homeSourcePkg(src))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(src.name, fontSize = MiuixTheme.textStyles.title4.fontSize,
+                                                maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                            Text(src.subscribeName.ifBlank { src.groupName.ifBlank { "手动添加" } },
+                                                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                            if (audioSources.isEmpty()) {
+                                item {
+                                    Text("还没有可用的听书源：在「书源」页导入音频类型（bookSourceType=1）的书源并启用后，这里就会列出",
+                                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                                }
+                            }
+                        }
+                        1 -> {
+                            item {
+                                Text("← 返回听书源列表", fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                    color = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable { audioView = 0 })
+                                Text("${selectedSource?.name ?: "听书源"} · 听书（${books.size}）",
+                                    fontSize = MiuixTheme.textStyles.subtitle.fontSize,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                            }
+                            if (categories.isNotEmpty()) {
+                                item {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
+                                        categories.forEach { cat ->
+                                            val sel = selectedCategory?.url == cat.url
+                                            Card(
+                                                modifier = Modifier.padding(end = 8.dp),
+                                                pressFeedbackType = PressFeedbackType.Sink,
+                                                onClick = { vm.selectCategory(cat) },
+                                            ) {
+                                                Text((if (sel) "✓" else "") + cat.title,
+                                                    fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (exploring) {
+                                item {
+                                    Text("正在加载…", fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                                }
+                            }
+                            if (message.isNotBlank()) {
+                                item {
+                                    Text(message, fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                                }
+                            }
+                            if (categories.isEmpty() && !exploring) {
+                                item {
+                                    Text("该听书源没有可发现的分类，可试试顶部搜索框",
+                                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                                }
+                            }
+                            items(books, key = { it.book.bookUrl.ifBlank { it.book.name + "|" + it.book.author } }) { sb ->
+                                BookCard(sb.book, sb.source, 0) { clicked ->
+                                    SharedBookDetail.post(clicked)
+                                    nav.navigate("book_detail")
                                 }
                             }
                         }

@@ -414,7 +414,7 @@ internal fun ShelfScreen(
                                     val b = slot.book
                                     val index = bookRank[b.id] ?: 0
                                     val expansionRoute = if (openReaderFromShelf != null && activeLayer && !mergeMode &&
-                                        (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL)
+                                        (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL || b.mediaType == MediaType.AUDIOBOOK)
                                     ) ShelfReaderRoute.Book(b.id) else null
                                     BookCard(
                                         book = b,
@@ -426,7 +426,7 @@ internal fun ShelfScreen(
                                         onClick = {
                                             if (mergeMode) {
                                                 if (selected.contains(b.id)) selected.remove(b.id) else selected.add(b.id)
-                                            } else if (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL) {
+                                            } else if (b.mediaType == MediaType.COMIC || b.mediaType == MediaType.NOVEL || b.mediaType == MediaType.AUDIOBOOK) {
                                                 vm.markOpenedDeferred(b.id) // 325：延迟记最近，避开打开瞬间的书架重排
                                                 if (expansionRoute != null) {
                                                     openReaderFromShelf?.invoke(expansionRoute)

@@ -1020,7 +1020,9 @@ class BookSourceViewModel(
                     _message.value = "无法获取目录地址，加入失败"
                     return@launch
                 }
-                val mediaType = if (sb.source.sourceType == 2 && ComicSourceRule.isComicSource(sb.source.name, sb.source.url)) {
+                val mediaType = if (sb.source.sourceType == 1) {
+                    MediaType.AUDIOBOOK
+                } else if (sb.source.sourceType == 2 && ComicSourceRule.isComicSource(sb.source.name, sb.source.url)) {
                     MediaType.COMIC
                 } else {
                     MediaType.NOVEL

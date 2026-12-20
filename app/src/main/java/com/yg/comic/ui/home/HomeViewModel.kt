@@ -113,6 +113,10 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
     private val _comicBrowsableSourceIds = MutableStateFlow<Set<Long>>(emptySet())
     val comicBrowsableSourceIds: StateFlow<Set<Long>> = _comicBrowsableSourceIds.asStateFlow()
 
+    /** 听书tab：已启用的音频源（sourceType==1）ID 集合 */
+    private val _audioBrowsableSourceIds = MutableStateFlow<Set<Long>>(emptySet())
+    val audioBrowsableSourceIds: StateFlow<Set<Long>> = _audioBrowsableSourceIds.asStateFlow()
+
     private val _selectedCategoryTitle = MutableStateFlow("")
     val selectedCategoryTitle: StateFlow<String> = _selectedCategoryTitle.asStateFlow()
 
@@ -211,6 +215,10 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
         // 不再按站名黑名单过滤（用户 m31908 已推翻），也不再按有无分类过滤——
         // 之前只留「有分类」的导致只剩 8 个源（用户 m32950 嫌少）。无分类的源点进去会提示用顶部搜索。
         _comicBrowsableSourceIds.value = sources.filter { it.enabled && it.sourceType == 2 }
+            .map { it.id }
+            .toSet()
+        // 听书tab：列出所有已启用的音频源（sourceType==1）。
+        _audioBrowsableSourceIds.value = sources.filter { it.enabled && it.sourceType == 1 }
             .map { it.id }
             .toSet()
         for (src in sources.filter { it.enabled && it.sourceType == 0 }) {

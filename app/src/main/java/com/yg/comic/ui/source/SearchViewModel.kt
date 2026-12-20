@@ -555,7 +555,8 @@ class SearchViewModel(
                     tocUrl = tocUrl,
                     coverUrl = detail?.coverUrl?.ifBlank { null } ?: sb.book.coverUrl,
                     originsJson = aggregatorJson.encodeToString(withToc),
-                    mediaType = if (sb.source.sourceType == 2 &&
+                    mediaType = if (sb.source.sourceType == 1) MediaType.AUDIOBOOK
+                    else if (sb.source.sourceType == 2 &&
                         com.yg.comic.shared.ComicSourceRule.isComicSource(sb.source.name, sb.source.url))
                         MediaType.COMIC else MediaType.NOVEL,
                 )

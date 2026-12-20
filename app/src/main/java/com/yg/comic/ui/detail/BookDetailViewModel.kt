@@ -418,7 +418,8 @@ class BookDetailViewModel(
                 coverUrl = d?.coverUrl?.ifBlank { null } ?: sb.book.coverUrl,
                 originsJson = aggregatorJson.encodeToString(withToc),
                 categoryIndex = sb.categoryIndex,
-                mediaType = if (sb.source.sourceType == 2 &&
+                mediaType = if (sb.source.sourceType == 1) MediaType.AUDIOBOOK
+                else if (sb.source.sourceType == 2 &&
                     com.yg.comic.shared.ComicSourceRule.isComicSource(sb.source.name, sb.source.url))
                     MediaType.COMIC else MediaType.NOVEL,
             )
@@ -469,7 +470,8 @@ class BookDetailViewModel(
             initialChapterIndex = initialChapterIndex,
             initialChapterUrl = rawChapters.getOrNull(initialChapterIndex)?.url.orEmpty(),
             initialChapterTitle = rawChapters.getOrNull(initialChapterIndex)?.title.orEmpty(),
-            mediaType = if (sb.source.sourceType == 2 &&
+            mediaType = if (sb.source.sourceType == 1) MediaType.AUDIOBOOK
+            else if (sb.source.sourceType == 2 &&
                 com.yg.comic.shared.ComicSourceRule.isComicSource(sb.source.name, sb.source.url))
                 MediaType.COMIC else MediaType.NOVEL,
         )
