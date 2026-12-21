@@ -115,6 +115,7 @@ fun ReaderScreen(
     val isPdf by vm.isPdf.collectAsState()
     val pdfPath by vm.pdfPath.collectAsState()
     val isTxt by vm.isTxt.collectAsState()
+    val isAudiobook by vm.isAudiobook.collectAsState()
     val isNetworkComic by vm.isNetworkComic.collectAsState()
     val loadMessage by vm.loadMessage.collectAsState()
     val referer by vm.referer.collectAsState()
@@ -178,6 +179,12 @@ fun ReaderScreen(
     val chromeTint = readerChromeTint(pageLuminance)
 
     // 小说：走独立的小说阅读器（独立 ViewModel、独立排版设置、字符偏移进度）。
+    // 听书：AUDIOBOOK（听书源）走独立音频播放器
+    if (isAudiobook) {
+        AudiobookPlayerScreen(repo, store, bookId, onBack = onBack)
+        return
+    }
+
     if (isTxt) {
         NovelReaderScreen(repo, store, bookId, onBack = onBack, onOpenBook = onOpenBook,
             onOpenTtsSettings = onOpenTtsSettings,

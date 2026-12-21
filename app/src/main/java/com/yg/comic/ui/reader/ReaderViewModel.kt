@@ -174,6 +174,10 @@ class ReaderViewModel(
     private val _isTxt = MutableStateFlow(false)
     val isTxt: StateFlow<Boolean> = _isTxt.asStateFlow()
 
+    // 听书（AUDIOBOOK，听书源 bookSourceType=1）：路由到听书音频播放器
+    private val _isAudiobook = MutableStateFlow(false)
+    val isAudiobook: StateFlow<Boolean> = _isAudiobook.asStateFlow()
+
     // 网络漫画：图片章节的 URL 由书源实时解析，PageImage 走 Coil 网络加载而非本地 ImageCache
     private val _isNetworkComic = MutableStateFlow(false)
     val isNetworkComic: StateFlow<Boolean> = _isNetworkComic.asStateFlow()
@@ -757,6 +761,15 @@ class ReaderViewModel(
                 _loaded.value = true
                 return@launch
             }
+            if (bookId < 0L) {
+                val tempAudiobook = SharedTempRead.current
+                if (tempAudiobook != null && tempAudiobook.mediaType == MediaType.AUDIOBOOK) {
+                    _title.value = tempAudiobook.title
+                    _isAudiobook.value = true
+                    _loaded.value = true
+                    return@launch
+                }
+            }
             val allBooks = repo.books.firstOrNull().orEmpty()
             val thisBook = allBooks.firstOrNull { it.id == bookId }
             thisBook?.title?.let { _title.value = it }
@@ -778,15 +791,21 @@ class ReaderViewModel(
                 return@launch
             }
 
-            // 网络书（NOVEL + network_books 记录）：同样路由到小说阅读器
-            // AUDIOBOOK（听书源）：同样走小说阅读器（章节文本即正文，可配合自带朗读）
-            if (thisBook?.mediaType == MediaType.NOVEL || thisBook?.mediaType == MediaType.AUDIOBOOK) {
+            // 网络书（NOVEL + network_books 记录）：路由到小说阅读器
+            if (thisBook?.mediaType == MediaType.NOVEL) {
                 val net = runCatching { repo.networkBook(bookId) }.getOrNull()
                 if (net != null) {
                     _isTxt.value = true
                     _loaded.value = true
                     return@launch
                 }
+            }
+
+            // AUDIOBOOK（听书源）：路由到听书音频播放器（chapter content = 音频直链）
+            if (thisBook?.mediaType == MediaType.AUDIOBOOK) {
+                _isAudiobook.value = true
+                _loaded.value = true
+                return@launch
             }
 
             // 网络漫画（COMIC + network_books 记录）：书源实时解析图片章节。
