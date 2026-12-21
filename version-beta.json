@@ -1,8 +1,8 @@
 {
-    "apk":  "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.361/YGComic-0.1.361-release.apk",
-    "version":  "0.1.361",
-    "code":  361,
-    "notes":  "## 0.1.361（测试版）\n\n- 修复：从详情页「开始阅读」进入听书书（临时阅读 bookId=-1）时被小说兜底抢走 → 看到空白小说页；现在正确进入听书音频播放器\n- app versionCode 361",
-    "sha256":  "16f24325309585a4e6b7e704f2962ed09f17f95d5f50ce377ef0e1c32c9dbadd",
-    "size":  38477218
+    "size":  38493602,
+    "version":  "0.1.362",
+    "code":  362,
+    "apk":  "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.362/YGComic-0.1.362-release.apk",
+    "sha256":  "71b3d2d0b3cdbb4d4e3b5989986733ac38f5f1b0c466f76b4712f90b397412dd",
+    "notes":  "## 0.1.362（测试版）\n\n- 听书播放器重做：照专辑播放页的样子——大封面、书名与作者、进度条、大播放钮、目录高亮\n- app versionCode 362"
 }
