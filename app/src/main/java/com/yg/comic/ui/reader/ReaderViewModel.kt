@@ -757,18 +757,15 @@ class ReaderViewModel(
                     _loaded.value = true
                     return@launch
                 }
-                _isTxt.value = true
-                _loaded.value = true
-                return@launch
-            }
-            if (bookId < 0L) {
-                val tempAudiobook = SharedTempRead.current
-                if (tempAudiobook != null && tempAudiobook.mediaType == MediaType.AUDIOBOOK) {
-                    _title.value = tempAudiobook.title
+                if (temp != null && temp.mediaType == MediaType.AUDIOBOOK) {
+                    _title.value = temp.title
                     _isAudiobook.value = true
                     _loaded.value = true
                     return@launch
                 }
+                _isTxt.value = true
+                _loaded.value = true
+                return@launch
             }
             val allBooks = repo.books.firstOrNull().orEmpty()
             val thisBook = allBooks.firstOrNull { it.id == bookId }
