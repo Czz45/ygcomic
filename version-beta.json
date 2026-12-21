@@ -1,8 +1,8 @@
 {
-    "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.359/YGComic-0.1.359-release.apk",
-    "version": "0.1.359",
-    "code": 359,
-    "notes": "## 0.1.359（测试版）\n\n- 听书源并入精品书源包：按域名去重 126→55 条音频源（bookSourceType=1），新源为主合并旧版独有字段\n- source-plugin v1.2（versionCode 3）；app versionCode 359",
-    "sha256": "eed6b74506cae76fd4d01b07babea3b54c5f23020dca2ffb7e029482a528971d",
-    "size": 38460834
+    "size":  38477218,
+    "version":  "0.1.360",
+    "code":  360,
+    "apk":  "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.360/YGComic-0.1.360-release.apk",
+    "sha256":  "bbbe75781aa723c87ff3c033db6c23f80466157d12312405ecb9e1d7bbbdf82c",
+    "notes":  "## 0.1.360（测试版）\\n\\n- 听书（AUDIOBOOK / 听书源 bookSourceType=1）改为独立音频播放器：章节 content 取音频直链，复用 MusicController 队列与进度、后台播放\\n- 听书目录整本列出，点任意章切换；进度按章记忆（mediaTimeMs）\\n- app versionCode 360"
 }
