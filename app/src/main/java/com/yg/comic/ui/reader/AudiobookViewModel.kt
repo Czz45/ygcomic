@@ -61,6 +61,14 @@ class AudiobookViewModel(
     private val _currentAudioUrl = MutableStateFlow("")
     val currentAudioUrl: StateFlow<String> = _currentAudioUrl.asStateFlow()
 
+    /** 封面（本地路径或 http URL；Coil 都吃）。空串=无封面，界面画一个占位块。 */
+    private val _coverUrl = MutableStateFlow("")
+    val coverUrl: StateFlow<String> = _coverUrl.asStateFlow()
+
+    /** 作者（临时阅读时书源详情带的 author；上架书没存 author，回落到书源名） */
+    private val _author = MutableStateFlow("")
+    val author: StateFlow<String> = _author.asStateFlow()
+
     /** 每章已解析的音频 URL（内存缓存，避免来回重复请求 chapter content） */
     private val audioCache = HashMap<String, String>()
 
@@ -105,6 +113,8 @@ class AudiobookViewModel(
         if (bookId < 0L) {
             val t = SharedTempRead.current ?: run { _status.value = "没有临时书籍数据"; _loaded.value = true; return }
             _title.value = t.title
+            _coverUrl.value = t.coverUrl
+            _author.value = t.author
             srcJson = t.sourceJson
             tocUrl = t.tocUrl
             bUrl = t.bookUrl
@@ -119,6 +129,8 @@ class AudiobookViewModel(
         } else {
             val allBooks = repo.books.firstOrNull().orEmpty()
             _title.value = allBooks.firstOrNull { it.id == bookId }?.title ?: ""
+            _coverUrl.value = allBooks.firstOrNull { it.id == bookId }?.coverPath ?: ""
+            _author.value = allBooks.firstOrNull { it.id == bookId }?.sourceLabel ?: ""
             val net = runCatching { repo.networkBook(bookId) }.getOrNull()
                 ?: run { _status.value = "这本书没有书源信息"; _loaded.value = true; return }
             srcJson = net.sourceJson

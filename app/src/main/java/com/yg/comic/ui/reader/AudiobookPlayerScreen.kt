@@ -1,9 +1,9 @@
 package com.yg.comic.ui.reader
 
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -16,27 +16,34 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.MusicTrackEntity
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.music.MusicController
+import com.yg.comic.ui.components.LargeTitle
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 听书播放器：听书源（bookSourceType=1）书籍的 AUDIOBOOK 阅读页。
  *
- * 结构：顶部标题栏 → 「正在播放」大卡片（章节名 + 进度条 + 上一章/播放暂停/下一章）
- *        → 下面整本目录列表（点任意一章切换播放）。
+ * 正经的「专辑播放页」布局（照音乐播放器的路子）：
+ *   顶部大标题 + 返回 → 大封面（书封，圆角 + 阴影感）→ 书名 + 作者/书源
+ *   → 章节名 → 进度条（可点拖）+ 时间 → 上一章 / 播放暂停（大圆钮） / 下一章
+ *   → 下方目录列表（当前章高亮 + 波形）。
+ *
  * 播放内核复用 App 级单例 MusicController（MediaPlayer + 前台服务 + 通知栏）。
  */
 @Composable
@@ -52,6 +59,8 @@ fun AudiobookPlayerScreen(
     val playback by controller.state.collectAsStateWithLifecycle()
 
     val title by vm.title.collectAsStateWithLifecycle()
+    val author by vm.author.collectAsStateWithLifecycle()
+    val coverUrl by vm.coverUrl.collectAsStateWithLifecycle()
     val chapters by vm.chapters.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
@@ -89,14 +98,8 @@ fun AudiobookPlayerScreen(
 
     Scaffold(containerColor = Color.Transparent) { _ ->
         Column(Modifier.fillMaxSize()) {
-            SmallTopAppBar(
-                title = title.ifBlank { "听书" },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-            )
+            // 顶部：返回 + 大标题
+            LargeTitle(title = title.ifBlank { "听书" }, onBack = onBack)
 
             if (!loaded) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -118,90 +121,169 @@ fun AudiobookPlayerScreen(
                     )
                 }
             } else {
-                // 「正在播放」卡片
                 val cur = chapters.getOrNull(currentChapter)
                 val playIndex = if (isThisBookQueue) playback.index else currentChapter
                 val playing = isThisBookQueue && playback.playing
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MiuixTheme.colorScheme.surfaceVariant)
-                        .padding(16.dp),
+                val dur = playback.durationMs.coerceAtLeast(0L)
+                val pos = if (isThisBookQueue) playback.positionMs.coerceAtLeast(0L) else 0L
+
+                LazyColumn(
+                    state = rememberLazyListState(),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 32.dp),
                 ) {
-                    Text(
-                        cur?.title ?: "未选择章节",
-                        style = MiuixTheme.textStyles.title4,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "第 ${currentChapter + 1} / ${chapters.size} 章",
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    // 进度条
-                    val dur = playback.durationMs.coerceAtLeast(0L)
-                    val pos = if (isThisBookQueue) playback.positionMs.coerceAtLeast(0L) else 0L
-                    AudioProgress(
-                        fraction = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
-                        onSeek = { f -> if (dur > 0) controller.seekTo((f * dur).toLong()) },
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(fmtAudioMs(pos), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        Text(fmtAudioMs(dur), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    // 控制按钮：上一章 / 播放暂停 / 下一章
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = {
-                            if (playIndex > 0) { vm.goChapter(playIndex - 1); controller.playAt(context, playIndex - 1) }
-                        }) {
-                            Icon(Icons.Filled.SkipPrevious, contentDescription = "上一章", modifier = Modifier.size(30.dp))
-                        }
-                        Spacer(Modifier.width(24.dp))
+                    // ① 大封面区
+                    item {
                         Box(
                             Modifier
-                                .size(56.dp).clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.primary)
-                                .clickable {
-                                    if (isThisBookQueue) controller.toggle(context)
-                                    else if (currentAudioUrl.isNotBlank()) {
-                                        controller.playAt(context, currentChapter)
-                                    }
-                                },
+                                .fillMaxWidth()
+                                .padding(horizontal = 40.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (playing) "暂停" else "播放",
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(24.dp))
-                        IconButton(onClick = {
-                            if (playIndex < chapters.lastIndex) { vm.goChapter(playIndex + 1); controller.playAt(context, playIndex + 1) }
-                        }) {
-                            Icon(Icons.Filled.SkipNext, contentDescription = "下一章", modifier = Modifier.size(30.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(28.dp))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                MiuixTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                                MiuixTheme.colorScheme.surfaceVariant,
+                                            )
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (coverUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = coverUrl,
+                                        contentDescription = title,
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp)),
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Headphones,
+                                        contentDescription = null,
+                                        tint = MiuixTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(96.dp),
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                // 目录
-                val listState = rememberLazyListState()
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                ) {
+                    // ② 书名 / 作者
+                    item {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                title.ifBlank { "听书" },
+                                style = MiuixTheme.textStyles.title2,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (author.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    author,
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                cur?.title ?: "未选择章节",
+                                style = MiuixTheme.textStyles.body1,
+                                color = MiuixTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "第 ${currentChapter + 1} / ${chapters.size} 章",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+
+                    // ③ 进度条 + 时间
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp)) {
+                            Spacer(Modifier.height(18.dp))
+                            AudioProgress(
+                                fraction = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
+                                onSeek = { f -> if (dur > 0) controller.seekTo((f * dur).toLong()) },
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(fmtAudioMs(pos), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                Text(fmtAudioMs(dur), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            }
+                        }
+                    }
+
+                    // ④ 播放控制：上一章 / 播放暂停（大圆钮） / 下一章
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = {
+                                if (playIndex > 0) { vm.goChapter(playIndex - 1); controller.playAt(context, playIndex - 1) }
+                            }) {
+                                Icon(Icons.Filled.SkipPrevious, contentDescription = "上一章", modifier = Modifier.size(36.dp))
+                            }
+                            Spacer(Modifier.width(28.dp))
+                            Box(
+                                Modifier
+                                    .size(68.dp).clip(CircleShape)
+                                    .background(MiuixTheme.colorScheme.primary)
+                                    .clickable {
+                                        if (isThisBookQueue) controller.toggle(context)
+                                        else if (currentAudioUrl.isNotBlank()) {
+                                            controller.playAt(context, currentChapter)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (playing) "暂停" else "播放",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(38.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(28.dp))
+                            IconButton(onClick = {
+                                if (playIndex < chapters.lastIndex) { vm.goChapter(playIndex + 1); controller.playAt(context, playIndex + 1) }
+                            }) {
+                                Icon(Icons.Filled.SkipNext, contentDescription = "下一章", modifier = Modifier.size(36.dp))
+                            }
+                        }
+                    }
+
+                    // ⑤ 目录标题
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "目录 · ${chapters.size} 章",
+                                style = MiuixTheme.textStyles.title4,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    // ⑥ 目录列表
                     itemsIndexed(chapters) { index, ch ->
                         val active = index == currentChapter
                         Row(
