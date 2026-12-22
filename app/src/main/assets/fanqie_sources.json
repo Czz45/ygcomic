@@ -1,0 +1,12 @@
+[
+  {
+    "bookSourceName": "番茄小说",
+    "bookSourceUrl": "https://fanqienovel.com",
+    "bookSourceGroup": "番茄",
+    "bookSourceType": 0,
+    "bookSourceComment": "番茄小说独立源（直连番茄网页 API，不依赖 legado 规则引擎）",
+    "provider": "fanqie",
+    "enabled": true,
+    "exploreUrl": "[{\"title\":\"番茄推荐\",\"url\":\"https://fanqienovel.com/api/rank/recommend/list?type=2&limit=30&offset=0\"},{\"title\":\"番茄榜单\",\"url\":\"https://fanqienovel.com/api/author/misc/top_book_list/v1/?limit=30&offset=0\"},{\"title\":\"最近更新\",\"url\":\"https://fanqienovel.com/api/rank/recent/update/list?limit=30&offset=0\"}]"
+  }
+]

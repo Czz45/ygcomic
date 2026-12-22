@@ -8,6 +8,7 @@ import com.yg.comic.data.SettingsStore
 import com.yg.comic.data.SourceHealthStore
 import com.yg.comic.shared.SearchRules
 import com.yg.comic.source.SearchBook
+import com.yg.comic.source.fanqie.FanqieProvider
 import com.yg.comic.source.SourceOrigin
 import com.yg.comic.source.SourceRepository
 import com.yg.comic.source.mihon.MihonExtensionManager
@@ -71,18 +72,24 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
      * 避免 VM 重复读 SharedPreferences。关闭智能排序时保持原序。
      */
     fun sortedSources(list: List<BookSourceEntity>, netMap: Map<Long, Int>): List<BookSourceEntity> {
-        if (!autoSortEnabled.value) return list
+        // 番茄独立源作为首选：排在最前（其余源仍按原口径排序）。
+        // 「作为首选」是用户明确要的，不随智能排序开关变化。
+        fun isFanqie(src: BookSourceEntity): Boolean =
+            src.originType.ifBlank { com.yg.comic.data.originTypeOf(src.subscribeUrl) } == com.yg.comic.data.ORIGIN_FANQIE
+        val fanqieFirst = list.filter { isFanqie(it) }
+        val rest = list.filterNot { isFanqie(it) }
+        if (!autoSortEnabled.value) return fanqieFirst + rest
+        val groupAvg = HashMap<String, Double>()
+        list.groupBy { SearchRules.groupKeyOf(it.groupName) }.forEach { (g, sub) ->
+            groupAvg[g] = sub.map { health.score(it.id) }.average()
+        }
         fun tier(id: Long): Int = when (netMap[id]) {
             1 -> 0       // 已测通：最优先
             3 -> 1       // 存疑：其次
             2 -> 3       // 不通：放最后
             else -> 2    // 未检测：介于存疑与不通之间
         }
-        val groupAvg = HashMap<String, Double>()
-        list.groupBy { SearchRules.groupKeyOf(it.groupName) }.forEach { (g, sub) ->
-            groupAvg[g] = sub.map { health.score(it.id) }.average()
-        }
-        return list.sortedWith(
+        return fanqieFirst + rest.sortedWith(
             compareBy<BookSourceEntity> { tier(it.id) }
                 .thenByDescending { health.score(it.id, groupAvg[SearchRules.groupKeyOf(it.groupName)]) }
         )
@@ -474,4 +481,67 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
     }
 
     fun clearMessage() { _message.value = "" }
+
+    // ═══════════════════ 新首页推荐流（番茄推荐 + 七猫榜单）═══════════════════
+    // 用户 m08807：新首页 = 番茄PC免签推荐流 + 七猫榜单。这一块是纯展示数据（不做书源浏览钻取）：
+    //  - 番茄区：书名/作者/分类/封面 全部来自番茄网页端公开 API（FanqieProvider.explore）
+    //  - 七猫区：来自 www.qimao.com 首页 SSR 的 4 个榜单盒（QimaoRank），只做卡片不做书源
+    // 两个区独立加载，互不阻塞；失败静默（保留空态），不抛给用户。
+
+    /** 番茄推荐区：一个分类 = 一组书（番茄推荐 / 番茄榜单 / 最近更新） */
+    data class FanqieSection(val title: String, val books: List<SearchBook>)
+
+    /** 七猫榜单区（见 QimaoRank.RankBox） */
+    private val _fanqieSections = MutableStateFlow<List<FanqieSection>>(emptyList())
+    val fanqieSections: StateFlow<List<FanqieSection>> = _fanqieSections.asStateFlow()
+
+    private val _qimaoBoxes = MutableStateFlow<List<com.yg.comic.source.qimao.QimaoRank.RankBox>>(emptyList())
+    val qimaoBoxes: StateFlow<List<com.yg.comic.source.qimao.QimaoRank.RankBox>> = _qimaoBoxes.asStateFlow()
+
+    private val _recommendLoading = MutableStateFlow(false)
+    val recommendLoading: StateFlow<Boolean> = _recommendLoading.asStateFlow()
+
+    private val _recommendLoaded = MutableStateFlow(false)
+    val recommendLoaded: StateFlow<Boolean> = _recommendLoaded.asStateFlow()
+
+    private var recommendJob: Job? = null
+
+    /**
+     * 拉新首页推荐流（番茄三个区 + 七猫四个榜单盒）。幂等：已加载过则直接返回（force=true 可重拉）。
+     * 三个番茄区的地址取自内置 fanqie_sources.json 的 exploreUrl 约定（与书源里的分类一致）：
+     *   番茄推荐 /api/rank/recommend/list?type=2&limit=30
+     *   番茄榜单 /api/author/misc/top_book_list/v1/?limit=30
+     *   最近更新 /api/rank/recent/update/list?limit=30
+     */
+    fun loadRecommendFlow(force: Boolean = false) {
+        if (_recommendLoading.value) return
+        if (_recommendLoaded.value && !force) return
+        recommendJob?.cancel()
+        recommendJob = viewModelScope.launch(Dispatchers.IO) {
+            _recommendLoading.value = true
+            try {
+                // 番茄三个区：直接走 FanqieProvider.explore（不用找源实体，独立于书源表）
+                val fanqieUrls = listOf(
+                    "番茄推荐" to "https://fanqienovel.com/api/rank/recommend/list?type=2&limit=30&offset=0",
+                    "番茄榜单" to "https://fanqienovel.com/api/author/misc/top_book_list/v1/?limit=30&offset=0",
+                    "最近更新" to "https://fanqienovel.com/api/rank/recent/update/list?limit=30&offset=0",
+                )
+                val sections = coroutineScope {
+                    fanqieUrls.map { (t, u) ->
+                        async(Dispatchers.IO) {
+                            runCatching { FanqieProvider.explore("", u, 1) }.getOrNull()?.getOrNull()
+                                ?.let { list -> FanqieSection(t, list) }.takeIf { it != null && it.books.isNotEmpty() }
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                if (sections.isNotEmpty()) _fanqieSections.value = sections
+
+                val boxes = runCatching { com.yg.comic.source.qimao.QimaoRank.fetchRankBoxes() }.getOrNull() ?: emptyList()
+                if (boxes.isNotEmpty()) _qimaoBoxes.value = boxes
+                _recommendLoaded.value = sections.isNotEmpty() || boxes.isNotEmpty()
+            } finally {
+                _recommendLoading.value = false
+            }
+        }
+    }
 }

@@ -575,4 +575,5 @@ class SearchViewModel(
 
 internal fun BookSourceEntity.matchesSearchContent(type: Int): Boolean =
     enabled && (type < 0 || sourceType == type) &&
-        (type != 0 || originType.ifBlank { com.yg.comic.data.originTypeOf(subscribeUrl) } == com.yg.comic.data.ORIGIN_LEGADO)
+        (type != 0 || originType.ifBlank { com.yg.comic.data.originTypeOf(subscribeUrl) }
+            .let { it == com.yg.comic.data.ORIGIN_LEGADO || it == com.yg.comic.data.ORIGIN_FANQIE })

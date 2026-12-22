@@ -40,6 +40,7 @@ import com.yg.comic.ui.components.ContentTypeTabs
 import com.yg.comic.ui.source.matchesSearchContent
 import com.yg.comic.data.ORIGIN_LEGADO
 import com.yg.comic.data.ORIGIN_MIHON
+import com.yg.comic.data.ORIGIN_FANQIE
 import com.yg.comic.data.ORIGIN_YICIYUAN
 import com.yg.comic.data.originTypeOf
 import com.yg.comic.source.SearchBook
@@ -66,6 +67,10 @@ import top.yukonga.miuix.kmp.blur.ProgressiveBlur
 import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import androidx.compose.ui.graphics.RectangleShape
+
+// 小说 tab 首页视图状态（用户 m08807）：默认 = 新首页推荐流，书源浏览 = 原来的书源列表页。
+const val HOME_VIEW_RECOMMEND = -1
+const val HOME_VIEW_SOURCE_BROWSE = 0
 
 // 源图标首字色块调色板（与书源页图源卡一致）。
 private val HOME_SOURCE_ICON_PALETTE = listOf(
@@ -155,6 +160,11 @@ internal fun HomeScreen(
     val exploring by vm.exploring.collectAsState()
     val message by vm.message.collectAsState()
     val filterJson by vm.filterJson.collectAsState()
+    // 新首页推荐流：番茄三区 + 七猫榜单（用户 m08807）
+    val fanqieSections by vm.fanqieSections.collectAsState()
+    val qimaoBoxes by vm.qimaoBoxes.collectAsState()
+    val recommendLoading by vm.recommendLoading.collectAsState()
+    val recommendLoaded by vm.recommendLoaded.collectAsState()
 
     var keyword by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -192,8 +202,9 @@ internal fun HomeScreen(
         ORIGIN_MIHON to "Mihon",
     )
 
-    // 小说 tab 三级钻取：0=书源列表；1=选中源的分类；2=分类下的书
-    var sourceView by rememberSaveable { mutableIntStateOf(0) }
+    // 小说 tab：负值 = 新首页推荐流（默认，用户 m08807）；0=书源浏览（原书源列表）
+    // 1=选中源的分类；2=分类下的书；3=分类广场选书结果；5=分类下订阅源列表
+    var sourceView by rememberSaveable { mutableIntStateOf(HOME_VIEW_RECOMMEND) }
     var sourceListFilter by rememberSaveable { mutableStateOf("") }
     // 首页二维筛选：上排按订阅源分组、下排按分类标签；空串 = 全部
     var selectedSubscribe by rememberSaveable { mutableStateOf("") }
@@ -220,13 +231,16 @@ internal fun HomeScreen(
     var filterDraft by rememberSaveable { mutableStateOf("[]") }
     LaunchedEffect(filterJson) { if (showMihonFilter) filterDraft = filterJson }
     LaunchedEffect(selectedSourceId) { showMihonFilter = false; showLangMenu = false }
+    // 新首页推荐流：进入首页（小说 tab）时拉一次；VM 内部幂等（recommendLoaded 后不再整页重载）。
+    // 注意：从 book_detail 返回会重新进 composition，但 loadRecommendFlow 幂等直接 return，不会重复请求。
+    LaunchedEffect(Unit) { if (selectedHomeTab == 0) vm.loadRecommendFlow() }
     // 切 tab / 切项目时清层级，必须放在点击回调里，不能用 LaunchedEffect(key)。
     // 从 book_detail 返回时 HomeScreen 重新进入 composition，LaunchedEffect 会重新触发，
     // 把 sourceView/comicView 误清成 0 —— 表现就是"点书返回跳回首页顶层"。改到真正点击时才清。
     fun onHomeTabChange(idx: Int) {
         if (selectedHomeTab == idx) return
         selectedHomeTab = idx
-        sourceView = 0
+        sourceView = HOME_VIEW_RECOMMEND
         comicView = 0
         audioView = 0
         selectedGroupIdx = -1
@@ -363,7 +377,7 @@ internal fun HomeScreen(
     // 小说 tab 走 sourceView，漫画 tab（selectedHomeTab==2）走 comicView，按当前 tab 分流。
     // 书源抽屉和重命名弹窗交给它们各自的 onDismissRequest 处理，避免重复消费系统返回。
     androidx.activity.compose.BackHandler(
-        enabled = (sourceView != 0 || comicView != 0 || audioView != 0) && !showSourceSheet && renameTarget == null
+        enabled = (sourceView != HOME_VIEW_RECOMMEND || comicView != 0 || audioView != 0) && !showSourceSheet && renameTarget == null
     ) {
         if (selectedHomeTab == 2) {
             // 漫画 tab：只有「漫画源列表(0) / 源内分类+书(1)」两层，钻取页返回回列表层。
@@ -373,11 +387,12 @@ internal fun HomeScreen(
             audioView = 0
         } else {
             when (sourceView) {
-                1 -> sourceView = bookViewBack      // 选中源的分类/书页 → 回书源列表(0)或分类广场订阅源列表(5)
-                2 -> sourceView = 1                  // 分类下的书 → 回源内分类
-                3 -> sourceView = 0                  // 分类广场选书结果 → 回书源列表
-                5 -> sourceView = 0                  // 分类下订阅源列表 → 回书源列表
-                else -> sourceView = 0
+                1 -> sourceView = bookViewBack                  // 选中源的分类/书页 → 回来源层（0 书源浏览 / 5 分类广场）
+                2 -> sourceView = 1                              // 分类下的书 → 回源内分类
+                3 -> sourceView = HOME_VIEW_RECOMMEND            // 分类广场选书结果 → 回首页推荐流
+                5 -> sourceView = HOME_VIEW_RECOMMEND            // 分类下订阅源列表 → 回首页推荐流
+                HOME_VIEW_SOURCE_BROWSE -> sourceView = HOME_VIEW_RECOMMEND   // 书源浏览 → 回首页推荐流
+                else -> sourceView = HOME_VIEW_RECOMMEND
             }
         }
     }
@@ -405,6 +420,19 @@ internal fun HomeScreen(
                         detectTapGestures(onTap = {
                             if (tapGate.tap(android.os.SystemClock.elapsedRealtime(), true)) showInternalSources = true
                         })
+                    },
+                    actions = {
+                        // 用户 m08807：原首页的「书源浏览」入口收进右上角——点开看完整书源体系（书源列表/分类/钻取）。
+                        // sourceView 0=书源浏览页（原书源列表）→ 1 源内分类 → 2 分类书；3/5 分类广场。
+                        Text(
+                            "书源浏览",
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { sourceView = HOME_VIEW_SOURCE_BROWSE }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
                     },
                 )
             }
@@ -444,15 +472,60 @@ internal fun HomeScreen(
             }
 
 
+            // 新首页推荐流（默认视图，用户 m08807）：番茄三区 + 七猫榜单。
+            // 独立于书源表：番茄数据走 FanqieProvider.explore("", url, 1)；七猫走首页 SSR 榜单。
+            if (sourceView == HOME_VIEW_RECOMMEND) {
+                if (recommendLoading && fanqieSections.isEmpty() && qimaoBoxes.isEmpty()) {
+                    item {
+                        Text("正在加载推荐…", fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
+                }
+                if (recommendLoaded && fanqieSections.isEmpty() && qimaoBoxes.isEmpty()) {
+                    item {
+                        Text("暂无推荐内容，点右上角「书源浏览」或上方搜索试试",
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
+                }
+                // 番茄三区：番茄推荐 / 番茄榜单 / 最近更新 —— 横滑卡片
+                itemsIndexed(fanqieSections, key = { _, s -> "fy_" + s.title }) { _, section ->
+                    RecommendSection(title = section.title, books = section.books) { book ->
+                        val fySource = sources.firstOrNull { it.originType.ifBlank { originTypeOf(it.subscribeUrl) } == ORIGIN_FANQIE }
+                            ?: BookSourceEntity(
+                                name = "番茄小说", url = "https://fanqienovel.com",
+                                json = """{"bookSourceName":"番茄小说","provider":"fanqie","bookSourceType":0}""",
+                                sourceType = 0, subscribeUrl = "builtin://fanqie", originType = ORIGIN_FANQIE,
+                            )
+                        SharedBookDetail.post(SourcedBook(book, fySource))
+                        nav.navigate("book_detail")
+                    }
+                }
+                // 七猫榜单：4 个榜单盒（只展示，不点进）
+                itemsIndexed(qimaoBoxes, key = { _, b -> "qm_" + b.title }) { _, box ->
+                    RecommendSection(title = "七猫 · ${box.title}", books = box.books) { }
+                }
+            }
+
             // 三级钻取：0=小说书源列表；1=选中源的分类；2=分类下的书
             when (sourceView) {
-                0 -> {
+                HOME_VIEW_SOURCE_BROWSE -> {
                     // 上排：全量订阅源分组；下排：全量分类标签；选中后下方源列表实时取交集
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Text(
+                                "← 返回首页",
+                                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                color = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clickable { sourceView = HOME_VIEW_RECOMMEND }
+                                    .padding(end = 12.dp),
+                            )
                             Text(
                                 "订阅源",
                                 fontSize = MiuixTheme.textStyles.subtitle.fontSize,
@@ -704,7 +777,7 @@ internal fun HomeScreen(
                             fontSize = MiuixTheme.textStyles.footnote1.fontSize,
                             color = MiuixTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                .clickable { sourceView = 0 },
+                                .clickable { sourceView = HOME_VIEW_SOURCE_BROWSE },
                         )
                         Text(
                             "分类广场 · ${selectedCategoryTitle}（${novelBooks.size}）",
@@ -745,7 +818,7 @@ internal fun HomeScreen(
                             fontSize = MiuixTheme.textStyles.footnote1.fontSize,
                             color = MiuixTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                .clickable { sourceView = 0 },
+                                .clickable { sourceView = HOME_VIEW_SOURCE_BROWSE },
                         )
                         Text(
                             "分类广场 · ${plazaCatTitle} · 订阅源（${catSources.size}）",
@@ -1723,6 +1796,69 @@ private fun BookCard(b: SearchBook, source: BookSourceEntity?, categoryIndex: In
                     Spacer(Modifier.height(4.dp))
                     Text(b.intro, fontSize = MiuixTheme.textStyles.footnote1.fontSize,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 新首页推荐流的一个分区：标题 + 横向滚动的封面卡片。
+ * 番茄三区与七猫榜单共用（用户 m08807）。
+ */
+@Composable
+private fun RecommendSection(title: String, books: List<SearchBook>, onBook: (SearchBook) -> Unit) {
+    if (books.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text(
+            title,
+            fontSize = MiuixTheme.textStyles.subtitle.fontSize,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            books.forEach { book ->
+                Column(
+                    Modifier
+                        .width(100.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onBook(book) },
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MiuixTheme.colorScheme.surfaceVariant),
+                    ) {
+                        if (book.coverUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = book.coverUrl,
+                                contentDescription = book.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text("暂无封面", fontSize = 10.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.align(Alignment.Center))
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        book.name,
+                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

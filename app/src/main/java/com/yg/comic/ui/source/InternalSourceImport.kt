@@ -42,6 +42,7 @@ internal suspend fun importInternalSourcePacks(
             InternalSourcePack.PREMIUM -> "builtin://premium" to "精品"
             InternalSourcePack.YICIYUAN -> "builtin://yiciyuan" to "异次元"
             InternalSourcePack.MIHON -> "mihon://builtin" to "Mihon 内置扩展"
+            InternalSourcePack.FANQIE -> "builtin://fanqie" to "番茄"
         }
         coveredSubscriptions += subscription
         val extensions = if (pack == InternalSourcePack.MIHON) MihonExtensionManager.loadBuiltin(store) else null
