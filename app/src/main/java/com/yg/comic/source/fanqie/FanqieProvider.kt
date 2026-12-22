@@ -275,9 +275,7 @@ object FanqieProvider : SourceProvider {
     override fun content(sourceJson: String, chapterUrl: String): Result<ChapterContent> = runCatching {
         val itemId = chapterIdOf(chapterUrl)
         val html = get("$HOST/reader/$itemId", "$HOST/")
-        val m = Regex("window\\.__INITIAL_STATE__\\s*=\\s*(\\{.*?\\})\\s*;?\\s*</script>", RegexOption.DOT_MATCHES_ALL)
-            .find(html) ?: throw RuntimeException("找不到正文")
-        val raw = m.groupValues[1].replace(Regex(":undefined(?=[,}\\]]|$)"), ":null").replace(Regex("\\bundefined\\b"), "null")
+        val raw = extractInitialState(html) ?: throw RuntimeException("找不到正文")
         val state = JSONObject(raw)
         val cd = state.optJSONObject("reader")?.optJSONObject("chapterData")
             ?: throw RuntimeException("找不到 chapterData")
@@ -289,5 +287,46 @@ object FanqieProvider : SourceProvider {
             images = emptyList(),
             nextUrl = cd.optString("nextItemId").takeIf { it.isNotBlank() && it != "0" }?.let { "fy:$it" } ?: "",
         )
+    }
+
+    /**
+     * 从 reader 页 HTML 里抠出 `window.__INITIAL_STATE__={...}` 的那段 JSON。
+     *
+     * 不能用「非贪婪到 </script>」的正则：这版页面 state 后面是
+     * `...}};\n            }\n        )()\n        </script>`，中间夹着 `}\n)()`，
+     * `\s*;?\s*</script>` 匹配不上 → 整段失败 → 正文为空（章节列表正常，只是没内容）。
+     * 这里用「= 后第一个 { 起按括号配对（跳过字符串里的引号）」的方式精确截出对象。
+     */
+    internal fun extractInitialState(html: String): String? {
+        val marker = "window.__INITIAL_STATE__"
+        val i = html.indexOf(marker)
+        if (i < 0) return null
+        val start = html.indexOf('{', i)
+        if (start < 0) return null
+        var depth = 0
+        var inStr = false
+        var esc = false
+        var end = -1
+        for (j in start until html.length) {
+            val ch = html[j]
+            if (inStr) {
+                if (esc) esc = false
+                else if (ch == '\\') esc = true
+                else if (ch == '"') inStr = false
+                continue
+            }
+            when (ch) {
+                '"' -> inStr = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) { end = j; break }
+                }
+            }
+        }
+        if (end < 0) return null
+        return html.substring(start, end + 1)
+            .replace(Regex(":undefined(?=[,}\\]]|$)"), ":null")
+            .replace(Regex("\\bundefined\\b"), "null")
     }
 }

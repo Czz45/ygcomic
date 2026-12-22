@@ -29,13 +29,18 @@ class InternalSourcesTest {
     }
 
     @Test fun internalImportOnlyAddsPreviouslyAbsentSources() {
-        fun source(url: String, origin: String, enabled: Boolean = true, id: Long = 0) =
+        val sub = "builtin://premium"
+        fun source(url: String, enabled: Boolean = true, id: Long = 0) =
             BookSourceEntity(id = id, name = url, url = url, json = "{}", enabled = enabled,
-                createdAt = 0, originType = origin)
-        val existing = listOf(source("site-a", "legado", false, 12), source("site-b", "mihon", false, 9))
-        val incoming = listOf(source("site-a", "legado"), source("site-b", "yiciyuan"), source("site-b", "yiciyuan"))
-        assertEquals(listOf(incoming[1]), newInternalSources(existing, incoming))
+                createdAt = 0, originType = "legado", subscribeUrl = sub)
+        // 已有的 site-a（用户关掉了）→ 保留 enabled=false / id=12；site-old 已不在新包 → 删；
+        // site-new 是新身份 → 追加；incoming 里重复的 site-new 只插一条。
+        val existing = listOf(source("site-a", false, 12), source("site-old", false, 9))
+        val incoming = listOf(source("site-a"), source("site-new"), source("site-new"))
+        val plan = planInternalSync(existing, incoming, setOf(sub))
+        assertEquals(listOf("site-new"), plan.inserts.map { it.url })
+        assertEquals(listOf(9L), plan.deleteIds)
         assertFalse(existing[0].enabled)
-        assertFalse(existing[1].enabled)
+        assertTrue(plan.updates.all { it.id == 12L && !it.enabled })
     }
 }
