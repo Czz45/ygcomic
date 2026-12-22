@@ -1,8 +1,8 @@
 {
-    "size": 38510058,
-    "version": "0.1.363",
-    "code": 363,
-    "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.363/YGComic-0.1.363-release.apk",
-    "sha256": "322058cbd508de6d7ce741f88aef70f7d8cffc873a31f2e7dc2902486b08cee6",
-    "notes": "## 0.1.363（测试版）\n\n- 新首页推荐流（小说 tab 默认）：番茄三区（番茄推荐 / 番茄榜单 / 最近更新）横滑卡片 + 七猫 4 个榜单；点卡片可进书详情\n- 番茄独立源（providerId=fanqie）：不走开源阅读书源格式，独立实现 explore/detail/toc/content，书源列表里置顶为首选\n- 原「书源浏览」入口收进首页顶栏右上角，可回原书源列表 → 源分类 → 分类书 三级页\n- app versionCode 363"
+    "version":  "0.1.364",
+    "code":  364,
+    "apk":  "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.364/YGComic-0.1.364-release.apk",
+    "sha256":  "cd7bce5d05a8dfa139f2b607ef82aead83270a18b52e76d6e3bde41eaecee936",
+    "notes":  "## 0.1.364（测试版）\\n\\n- 修番茄小说正文为空：reader 页 window.__INITIAL_STATE__ 的提取改括号配对\\n- 顺带修 InternalSourcesTest 过期引用\\n- app versionCode 364",
+    "size":  38510058
 }
