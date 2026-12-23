@@ -1,0 +1,11 @@
+[
+  {
+    "bookSourceName": "七猫小说",
+    "bookSourceUrl": "https://www.qimao.com",
+    "bookSourceGroup": "七猫",
+    "bookSourceType": 0,
+    "bookSourceComment": "七猫小说独立源（直连七猫网页端公开接口，不依赖 legado 规则引擎）",
+    "provider": "qimao",
+    "enabled": true
+  }
+]

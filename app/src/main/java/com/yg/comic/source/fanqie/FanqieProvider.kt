@@ -290,6 +290,17 @@ object FanqieProvider : SourceProvider {
     }
 
     /**
+     * 封面补齐用：按 bookId 调 /api/book/info 取封面（thumbUrl / thumbUri）。
+     * 番茄「最近更新」接口的列表数据没有封面字段，只能逐本查；失败返回 null。
+     */
+    fun coverById(bookId: String): String? = runCatching {
+        if (bookId.isBlank()) return@runCatching null
+        val root = JSONObject(get("$HOST/api/book/info?bookId=$bookId"))
+        val d = root.optJSONObject("data") ?: return@runCatching null
+        d.optString("thumbUrl").ifBlank { d.optString("thumbUri") }.ifBlank { null }
+    }.getOrNull()
+
+    /**
      * 从 reader 页 HTML 里抠出 `window.__INITIAL_STATE__={...}` 的那段 JSON。
      *
      * 不能用「非贪婪到 </script>」的正则：这版页面 state 后面是

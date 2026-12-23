@@ -539,8 +539,65 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
                 val boxes = runCatching { com.yg.comic.source.qimao.QimaoRank.fetchRankBoxes() }.getOrNull() ?: emptyList()
                 if (boxes.isNotEmpty()) _qimaoBoxes.value = boxes
                 _recommendLoaded.value = sections.isNotEmpty() || boxes.isNotEmpty()
+                // 封面补齐：榜单只有每盒第 1 条带 <img>、番茄「最近更新」区也没有封面。
+                // 先发布无封面数据（首屏不等），后台补齐后再重发。
+                backfillRecommendCovers(sections, boxes)
             } finally {
                 _recommendLoading.value = false
+            }
+        }
+    }
+
+    /**
+     * 封面补齐：对 coverUrl 为空的推荐书并发查封面，成功后合并回 StateFlow 重发。
+     *
+     * - 七猫榜单：只有每盒第 1 条 SSR 带 <img>，其余 35 条无封面 → QimaoProvider.coverBySearch(书名, bookId)
+     * - 番茄「最近更新」：/api/rank/recent/update/list 数据里没有封面字段 → /api/book/info 的 thumbUri
+     *
+     * 只对空封面书发请求；限并发 6，失败静默（保留无封面原样）。
+     */
+    private suspend fun backfillRecommendCovers(
+        sections: List<FanqieSection>,
+        boxes: List<com.yg.comic.source.qimao.QimaoRank.RankBox>,
+    ) {
+        val sem = Semaphore(6)
+        // 七猫榜单：bookUrl = "qm:<bookId>"
+        val qmNeed = boxes.flatMap { it.books }.filter { it.coverUrl.isBlank() && it.bookUrl.startsWith("qm:") }
+        if (qmNeed.isNotEmpty()) {
+            val covers = coroutineScope {
+                qmNeed.map { b ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            runCatching {
+                                com.yg.comic.source.qimao.QimaoProvider.coverBySearch(b.name, b.bookUrl.removePrefix("qm:"))
+                            }.getOrNull()?.let { b.bookUrl to it }
+                        }
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+            if (covers.isNotEmpty()) {
+                _qimaoBoxes.value = _qimaoBoxes.value.map { box ->
+                    box.copy(books = box.books.map { b -> covers[b.bookUrl]?.let { b.copy(coverUrl = it) } ?: b })
+                }
+            }
+        }
+        // 番茄「最近更新」：bookUrl = "fy:<bookId>"
+        val fyNeed = sections.flatMap { it.books }.filter { it.coverUrl.isBlank() && it.bookUrl.startsWith("fy:") }
+        if (fyNeed.isNotEmpty()) {
+            val covers = coroutineScope {
+                fyNeed.map { b ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            runCatching { FanqieProvider.coverById(b.bookUrl.removePrefix("fy:")) }
+                                .getOrNull()?.let { b.bookUrl to it }
+                        }
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+            if (covers.isNotEmpty()) {
+                _fanqieSections.value = _fanqieSections.value.map { sec ->
+                    sec.copy(books = sec.books.map { b -> covers[b.bookUrl]?.let { b.copy(coverUrl = it) } ?: b })
+                }
             }
         }
     }

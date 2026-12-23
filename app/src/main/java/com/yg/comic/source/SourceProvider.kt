@@ -58,6 +58,7 @@ object SourceProviderRegistry {
         register(com.yg.comic.source.yiciyuan.YiciyuanProvider)
         register(com.yg.comic.source.mihon.MihonSourceProvider)
         register(com.yg.comic.source.fanqie.FanqieProvider)
+        register(com.yg.comic.source.qimao.QimaoProvider)
     }
 
     fun register(provider: SourceProvider) {

@@ -41,6 +41,7 @@ import com.yg.comic.ui.source.matchesSearchContent
 import com.yg.comic.data.ORIGIN_LEGADO
 import com.yg.comic.data.ORIGIN_MIHON
 import com.yg.comic.data.ORIGIN_FANQIE
+import com.yg.comic.data.ORIGIN_QIMAO
 import com.yg.comic.data.ORIGIN_YICIYUAN
 import com.yg.comic.data.originTypeOf
 import com.yg.comic.source.SearchBook
@@ -503,9 +504,18 @@ internal fun HomeScreen(
                         nav.navigate("book_detail")
                     }
                 }
-                // 七猫榜单：4 个榜单盒（只展示，不点进）
+                // 七猫榜单：4 个榜单盒 —— 点卡片进详情（走七猫独立源）
                 itemsIndexed(qimaoBoxes, key = { _, b -> "qm_" + b.title }) { _, box ->
-                    RecommendSection(title = "七猫 · ${box.title}", books = box.books) { }
+                    RecommendSection(title = "七猫 · ${box.title}", books = box.books) { book ->
+                        val qmSource = sources.firstOrNull { it.originType.ifBlank { originTypeOf(it.subscribeUrl) } == ORIGIN_QIMAO }
+                            ?: BookSourceEntity(
+                                name = "七猫小说", url = "https://www.qimao.com",
+                                json = """{"bookSourceName":"七猫小说","provider":"qimao","bookSourceType":0}""",
+                                sourceType = 0, subscribeUrl = "builtin://qimao", originType = ORIGIN_QIMAO,
+                            )
+                        SharedBookDetail.post(SourcedBook(book, qmSource))
+                        nav.navigate("book_detail")
+                    }
                 }
             }
 

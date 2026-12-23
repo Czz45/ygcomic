@@ -82,6 +82,7 @@ object SourceRepository {
         val compact = sourceJson.replace(Regex("\\s"), "")
         return when {
             compact.contains("\"provider\":\"fanqie\"") -> SourceProviderRegistry.get("fanqie")
+            compact.contains("\"provider\":\"qimao\"") -> SourceProviderRegistry.get("qimao")
             compact.contains("\"provider\":\"mihon\"") -> SourceProviderRegistry.get("mihon")
             compact.contains("\"provider\":\"yiciyuan\"") ||
                 (sourceJson.contains("ruleBookContent") && sourceJson.contains("ruleChapterList")) ->

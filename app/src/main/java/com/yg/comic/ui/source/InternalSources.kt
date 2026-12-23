@@ -13,6 +13,7 @@ internal enum class InternalSourcePack(val label: String, val assets: Set<String
     PREMIUM("开源阅读 · 精品书源", setOf("premium_sources.json")),
     YICIYUAN("异次元 · 漫画源", setOf("yiciyuan_sources.json")),
     FANQIE("番茄小说 · 独立源", setOf("fanqie_sources.json")),
+    QIMAO("七猫小说 · 独立源", setOf("qimao_sources.json")),
     MIHON("Mihon · 内置扩展", setOf(
         "mihon_extensions.json", "mihon_builtin/baozimhorg-v1.6.39.apk",
         "mihon_builtin/dm5-v1.6.4.apk", "mihon_builtin/kaobeimanhua-v1.6.1.apk",
