@@ -173,9 +173,9 @@ half4 main(float2 fragCoord) {
     float2 p = float2(fragCoord.x / H, fragCoord.y / H);
 
     // ===== 深暗底色：近黑深蓝 #070A14，四角压暗 =====
-    float3 col = float3(0.027, 0.039, 0.078);
+    float3 col = float3(0.018, 0.026, 0.055);
     float vg = length(float2((p.x - asp * 0.5) / asp, p.y - 0.52));
-    col *= 0.35 + 0.65 * smoothstep(1.05, 0.18, vg);
+    col *= 0.20 + 0.80 * smoothstep(1.05, 0.18, vg);
 
     // ===== 顶部光源点（随时间轻微摇摆）=====
     float2 apex = float2(asp * 0.5 + 0.035 * sin(t * 0.23), -0.08);
@@ -192,30 +192,33 @@ half4 main(float2 fragCoord) {
         float along = dot(d, dir);
         if (along <= 0.0) continue;
         float perp = abs(d.x * dir.y - d.y * dir.x);
-        // 光束随距离变宽（扇形发散）
-        float hw = 0.030 + along * 0.16;
+        // 光束随距离变宽（扇形发散）—— 收窄 + 锐边，让光束之间出现明显暗缝
+        float hw = 0.026 + along * 0.115;
         float s = perp / hw;
-        float edge = 1.0 - smoothstep(0.55, 1.0, s);
-        // 核心亮、边缘暗
-        float core = exp(-s * s * 3.2);
+        float edge = 1.0 - smoothstep(0.42, 0.92, s);
+        // 核心亮、边缘暗（更陡）
+        float core = exp(-s * s * 5.2);
         // 体积：沿距离指数衰减；噪声流动让光束「通透有尘埃」
         float n = 0.55 + 0.45 * (0.5 + 0.5 * sin(dot(d, dir) * 22.0 - t * 1.6 + fi * 3.1)
                                  + 0.5 * sin(d.x * 19.0 + t * 1.1 + fi));
-        float fall = exp(-along * 0.95) * smoothstep(0.0, 0.10, along);
-        float inten = (0.62 + 0.38 * u_energy) * (0.8 + 0.2 * sin(t * 0.5 + fi * 1.7));
+        float fall = exp(-along * 0.80) * smoothstep(0.0, 0.10, along);
+        float inten = (1.05 + 0.50 * u_energy) * (0.82 + 0.18 * sin(t * 0.5 + fi * 1.7));
         float b = edge * core * n * fall * inten;
         beamSum += b;
-        // 颜色：核心亮金 #FFD98A → 边缘暖橙
-        float3 bcol = mix(float3(1.00, 0.70, 0.28), float3(1.00, 0.86, 0.52), clamp(core * 1.5, 0.0, 1.0));
-        bcol = mix(bcol, u_cAccent, 0.18);
+        // 颜色：核心亮金 #FFD98A → 边缘暖橙（更透亮，不要土黄灰）
+        float3 bcol = mix(float3(1.00, 0.62, 0.20), float3(1.00, 0.88, 0.55), clamp(core * 1.7, 0.0, 1.0));
+        bcol = mix(bcol, u_cAccent, 0.14);
         light += bcol * b;
     }
     light *= 1.0 + 0.28 * u_bass;
 
-    // ===== 底部淡金雾 + 金色微尘 bokeh =====
-    float floorFog = exp(-abs(p.y - 1.02) * 3.4) * 0.30;
+    // ===== 底部淡金雾 + 金色微尘 bokeh（雾权重降下来，别糊成一片）=====
+    float floorFog = exp(-abs(p.y - 1.02) * 3.4) * 0.13;
     float nf = 0.55 + 0.45 * vhNoise2(float2(p.x * 3.2, p.y * 5.0 - t * 0.35));
     light += float3(0.95, 0.70, 0.32) * floorFog * nf * (0.6 + 0.4 * u_energy);
+    // 极淡环境雾（原权重 ~0.45 降到很低），避免整屏米色雾
+    float amb = vhFog(p * float2(1.0, 1.0) + float2(0.0, 0.3), t);
+    light += float3(0.55, 0.42, 0.20) * amb * 0.045 * (0.5 + 0.5 * u_energy);
     for (int k = 0; k < 14; k++) {
         float fk = float(k);
         float2 cp = float2(vhHash11(fk * 7.31 + 2.0) * asp, fract(vhHash11(fk * 3.17 + 5.0) + t * 0.005) * 1.35 + 0.15);
@@ -229,9 +232,9 @@ half4 main(float2 fragCoord) {
     float2 sh = float2(asp * 0.5, 0.52);
     float2 sd = p - sh;
     float sr = length(sd * float2(1.0, 1.55));
-    float corona = exp(-sr * 6.5) * (0.30 + 0.55 * u_shieldAmt);
+    float corona = exp(-sr * 6.5) * (0.14 + 0.28 * u_shieldAmt);
     light += float3(1.0, 0.84, 0.46) * corona * 0.9;
-    light += u_cSecondary * exp(-sr * 2.6) * 0.10 * (0.4 + 0.6 * u_energy);
+    light += u_cSecondary * exp(-sr * 2.6) * 0.06 * (0.4 + 0.6 * u_energy);
     if (u_shock > 0.001) {
         float ringR = (1.0 - u_shock) * 0.44;
         float ring = exp(-abs(sr - ringR) * 44.0) * u_shock;

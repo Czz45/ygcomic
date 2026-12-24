@@ -522,10 +522,26 @@ private fun DrawScope.sgDrawLyrics(
     // 已唱比例按像素裁切
     val clipX = ox + lw * sung
 
-    // (a) 未唱：浅色垫底（整句清晰可读）
+    // (a) 未唱：奶油白填充 + 一圈细窄深蓝紫描边（在亮青/深紫流体上都清清楚楚）
+    val nc = drawContext.canvas.nativeCanvas
+    val strkPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.STROKE
+        strokeWidth = layout.fontSizePx.coerceAtMost(lh * 0.28f) * 0.07f
+        strokeJoin = AndroidPaint.Join.ROUND
+        color = android.graphics.Color.argb(0x8F, 0x18, 0x12, 0x33)
+    }
+    // 用 nativeCanvas 描边整句：按 TextLayoutResult 的行基线逐行画
+    for (li in 0 until lr.lineCount) {
+        val s = lr.getLineStart(li)
+        val e = lr.getLineEnd(li, visibleEnd = true)
+        val seg = line.text.substring(s.coerceIn(0, line.text.length), e.coerceIn(0, line.text.length)).trimEnd('\n')
+        if (seg.isEmpty()) continue
+        strkPaint.textSize = layout.fontSizePx
+        nc.drawText(seg, ox + lr.getLineLeft(li), oy + lr.getLineBaseline(li), strkPaint)
+    }
     drawText(
         textLayoutResult = lr,
-        color = Color(0xFFEAF2FF).copy(alpha = 0.32f),
+        color = Color(0xFFFFF8E7),
         topLeft = layout.topLeft,
     )
     // 已唱：高饱和珠光白 + 暖金叠光（clip 只画已唱区）
@@ -542,10 +558,15 @@ private fun DrawScope.sgDrawLyrics(
                 color = Color(0xFFFFD37A).copy(alpha = 0.45f),
                 topLeft = layout.topLeft,
             )
-            // 主体暖白
+            // 主体暖金珠光
             drawText(
                 textLayoutResult = lr,
-                color = Color(0xFFFFFBF0),
+                color = Color(0xFFFFE9A8),
+                topLeft = layout.topLeft,
+            )
+            drawText(
+                textLayoutResult = lr,
+                color = Color(0xFFFFFCEC),
                 topLeft = layout.topLeft,
             )
             // 金色高光带（贴顶）
@@ -575,10 +596,10 @@ private fun DrawScope.sgDrawLyrics(
                 val r = 0.8f + 1.0f * (0.5f + 0.5f * sin(fph * 6f + i))
                 drawCircle(Color(0xFFFFF3C0).copy(alpha = 0.9f), r, Offset(px + jx * 0.15f, py + jy * 0.15f))
             } else {
-                // 未唱：银砂/彩砂，散开一点
+                // 未唱：砂粒只做字缘星尘，弱化（不得盖住未唱字字芯）
                 val ch = 0.55f + 0.45f * sin(fph * 3.1f + i * 1.3f)
                 val col = if (i % 3 == 0) pAcc else if (i % 3 == 1) Color(0xFFDDEBFF) else pSec
-                drawCircle(col.copy(alpha = 0.42f + 0.3f * ch), 0.9f + 0.9f * ch, Offset(px + jx, py + jy))
+                drawCircle(col.copy(alpha = 0.10f + 0.10f * ch), 0.5f + 0.4f * ch, Offset(px + jx, py + jy))
             }
         }
     }

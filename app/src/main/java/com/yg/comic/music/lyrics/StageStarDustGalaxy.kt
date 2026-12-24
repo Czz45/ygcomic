@@ -30,6 +30,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -523,37 +524,46 @@ private fun DrawScope.sdgDrawStarDust(
 
         // 已唱：璀璨白金/暖金；未唱：半透明星砂轮廓
         val bright = (converge * 0.85f + lineEnter * 0.15f).coerceIn(0f, 1f)
-        val baseColor = if (converge >= 0.999f) {
+        val sung = converge >= 0.999f
+        val baseColor = if (sung) {
             Color(0xFFFFF3D0).copy(alpha = 0.95f)
         } else {
             Color(0xFFC8C6F5).copy(alpha = 0.30f + 0.40f * bright)
         }
         val twinkle = 0.75f + 0.25f * sin(timeSec * 3f + rnd * 40f)
 
-        // 粒子大小：未唱轮廓细、已唱稍粗（整体比 v1 亮、大）
-        val r = if (converge >= 0.999f) 2.4f + 1.8f * rnd else 1.3f + 0.9f * rnd
+        // 粒子大小：未唱轮廓细、已唱明显更大更亮（星砂凝字质感）
+        val r = if (sung) 3.0f + 2.4f * rnd else 1.3f + 0.9f * rnd
         drawCircle(color = baseColor.copy(alpha = (baseColor.alpha * twinkle).coerceIn(0f, 1f)), radius = r * (0.8f + 0.5f * energy), center = Offset(px, py))
-        // 已唱粒子的暖金微光（提升整体亮度）
-        if (converge >= 0.999f) {
-            drawCircle(color = Color(0xFFFFD98A).copy(alpha = 0.22f * energy), radius = r * 2.1f, center = Offset(px, py))
+        // 已唱粒子的暖金微光 + 十字星芒（严格在字形笔画内）
+        if (sung) {
+            drawCircle(color = Color(0xFFFFD98A).copy(alpha = 0.30f * energy), radius = r * 2.2f, center = Offset(px, py))
+            drawCircle(color = Color.White.copy(alpha = 0.55f * twinkle), radius = r * 0.42f, center = Offset(px, py))
+            val ray = r * 1.9f
+            drawLine(Color(0xFFFFF2C4).copy(alpha = 0.45f * twinkle), Offset(px - ray, py), Offset(px + ray, py), 0.9f)
+            drawLine(Color(0xFFFFF2C4).copy(alpha = 0.45f * twinkle), Offset(px, py - ray), Offset(px, py + ray), 0.9f)
         }
     }
 
     // ---- 已唱高亮层：清晰文字本体（保证可读性）+ 扫光 ----
     val textLeft = centerX - boxW / 2f
     val textTop = centerY - boxH / 2f
-    // 暗色径向晕影（局部暗晕，让字在银河上可读）—— 一个软椭圆暗斑
-    drawOval(
-        color = Color(0x88060A18),
-        topLeft = Offset(centerX - boxW * 0.62f, centerY - boxH * 0.85f),
-        size = Size(boxW * 1.24f, boxH * 1.70f),
+    // 大范围平滑径向暗晕（无硬边）：用圆形径向渐变铺满全屏（不用 drawOval，
+    // 否则椭圆轮廓本身就是一条硬边）；半径取到屏幕角，边缘 alpha 平滑归零。
+    val hr = kotlin.math.hypot(w, h) * 0.62f
+    drawCircle(
+        brush = Brush.radialGradient(
+            0f to Color(0x99060A18), 0.45f to Color(0x55060A18), 0.72f to Color(0x1A060A18), 1f to Color.Transparent,
+            center = Offset(centerX, centerY), radius = hr,
+        ),
+        radius = hr,
+        center = Offset(centerX, centerY),
     )
-    // 未唱文字：半透明叠加
+    // 未唱文字：清晰的淡银蓝
     drawText(
         textLayoutResult = layout,
-        color = Color(0xFFDDE4FF).copy(alpha = 0.62f),
+        color = Color(0xFFC7D4F5).copy(alpha = 0.85f),
         topLeft = Offset(textLeft, textTop),
-        alpha = 0.62f,
     )
     // 已唱文字：整句文字按整句 progress clipRect 裁切（逐词扫白）
     val sweep = if (line != null) LyricStageMath.sweepOverallProgress(line, posMs) else 1f

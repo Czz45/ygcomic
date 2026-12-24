@@ -508,32 +508,32 @@ private fun DrawScope.msDrawLyrics(
     val oy = lay.topLeft.y
     val sung = LyricStageMath.sweepOverallProgress(line, posMs)
 
-    // (0) 柔和暗色光晕衬底（横向椭圆径向渐变，不是圆角框）——压住金阶线条，保证文字对比度
+    // (0) 无硬边椭圆：文字本体用柔黑投影保证可读（Compose 的 drawText 没有 shadow，
+    //     改用 nativeCanvas + Paint.setShadowLayer 画英文/中文文字不可行——文字由 Compose 排版，
+    //     所以给文字下方铺一层大幅、极柔的径向暗晕，半径远大于字宽且外圈 alpha 平滑到 0）
     val cxp = ox + lw / 2f
     val cy = oy + lr.size.height / 2f
-    val rx = lw * 0.72f + lay.fontSizePx * 1.2f
-    val ry = lr.size.height * 0.92f + lay.fontSizePx * 0.5f
+    val rx = lw * 1.55f + lay.fontSizePx * 2.4f
+    val ry = lr.size.height * 1.55f + lay.fontSizePx * 1.2f
     drawOval(
         Brush.radialGradient(
-            listOf(Color(0xF0020920), Color(0xD8020920), Color(0x80020920), Color.Transparent),
+            0f to Color(0xCC050814), 0.45f to Color(0x66050814), 0.75f to Color(0x22050814), 1f to Color.Transparent,
             center = Offset(cxp, cy), radius = max(rx, ry),
         ),
         topLeft = Offset(cxp - rx, cy - ry),
         size = androidx.compose.ui.geometry.Size(rx * 2f, ry * 2f),
     )
 
-    // (1) 未唱：月白半透明
-    drawText(textLayoutResult = lr, color = pale.copy(alpha = 0.32f), topLeft = lay.topLeft)
+    // (1) 未唱：月白
+    drawText(textLayoutResult = lr, color = Color(0xFFB8C4DC).copy(alpha = 0.82f), topLeft = lay.topLeft)
 
-    // (2) 已唱：暖金高光（clipRect 裁到已唱字符区间）
+    // (2) 已唱：暖金白高亮（clipRect 裁到已唱字符区间），与未唱拉开明显色差
     val clipX = ox + lw * sung
     if (sung > 0f) {
         clipRect(left = 0f, top = 0f, right = clipX, bottom = 0f + 99999f) {
-            drawText(textLayoutResult = lr, color = gold.copy(alpha = 0.28f), topLeft = Offset(ox, oy + 2f))
-            drawText(textLayoutResult = lr, color = gold.copy(alpha = 0.45f), topLeft = Offset(ox - 1f, oy))
-            drawText(textLayoutResult = lr, color = gold.copy(alpha = 0.45f), topLeft = Offset(ox + 1f, oy))
+            drawText(textLayoutResult = lr, color = gold.copy(alpha = 0.30f), topLeft = Offset(ox, oy + 2f))
+            drawText(textLayoutResult = lr, color = Color(0xFFFFE8A3), topLeft = lay.topLeft)
             drawText(textLayoutResult = lr, color = Color(0xFFFFF6D8), topLeft = lay.topLeft)
-            drawText(textLayoutResult = lr, color = pale.copy(alpha = 0.85f), topLeft = Offset(ox, oy - 1.5f))
         }
     }
 
@@ -664,11 +664,12 @@ fun MoonStairwayStage(
                 msDrawLyrics(curLine, layout, posMs, gold, pale, pal.accent)
             }
 
-            // 5) 底部曲名小字
+            // 5) 底部曲名小字（极小、低透明、去 .wav 扩展名）
             if (trackTitle.isNotBlank()) {
-                val st = TextStyle(fontSize = (size.height * 0.030f / density).sp, fontWeight = FontWeight.Medium)
-                val tr = measurer.measure(AnnotatedString(trackTitle), st)
-                drawText(tr, color = pale.copy(alpha = 0.50f), topLeft = Offset(24f, size.height - tr.size.height - 24f))
+                val title = trackTitle.removeSuffix(".wav")
+                val st = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                val tr = measurer.measure(AnnotatedString(title), st)
+                drawText(tr, color = pale.copy(alpha = 0.35f), topLeft = Offset(24f, size.height - tr.size.height - 24f))
             }
         }
     }

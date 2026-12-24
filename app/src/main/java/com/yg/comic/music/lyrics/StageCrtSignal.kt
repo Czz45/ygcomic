@@ -85,6 +85,10 @@ half4 main(float2 fragCoord) {
     float3 col = u_cPrimary * 0.055;
     col += u_cPrimary * (0.13 + 0.14 * u_energy) * exp(-rad * 3.0);
 
+    // 屏内底部淡绿辉光，避免屏幕死黑
+    float innerGlow = smoothstep(0.30, 0.90, uv.y) * (0.30 + 0.35 * u_bass);
+    col += u_cPrimary * innerGlow * 0.085;
+
     float grain = hs2(fragCoord * 0.85 + float2(floor(t * 24.0), 0.0));
     col += u_cPrimary * grain * grain * (0.025 + 0.10 * u_glitch);
 
@@ -521,37 +525,32 @@ fun CrtSignalStage(
                 val tx = ml + (mw - lw) / 2f
                 val ty = mt + (mh - lh) / 2f
                 val sweep = LyricStageMath.sweepOverallProgress(curLine, posMs).coerceIn(0f, 1f)
-                // 换句后 450ms 的 glitch 窗（平方衰减）+ 偶发 80ms 脉冲（按时间片 hash）
+                // 换句后 350ms 的 glitch 窗（平方衰减）；稳态绝对不画重影
                 val sinceBegin = (posMs - curLine.beginMs).coerceAtLeast(0L).toFloat()
-                val burst = (1f - (sinceBegin / 450f).coerceIn(0f, 1f)).let { it * it }
-                val slot = (posMs / 1600L)
-                val pulsePhase = (posMs % 1600L).toFloat() / 1600f
-                val pulse = if (crtHash01(slot.toInt(), 7) > 0.72f && pulsePhase < 0.05f) 1f - pulsePhase / 0.05f else 0f
-                val g = maxOf(burst, pulse * 0.7f)
+                val g = (1f - (sinceBegin / 350f).coerceIn(0f, 1f)).let { it * it }
 
-                // 未唱部分：亮绿 65%（可读，不再叠双影）
-                drawText(lay, color = phosphor.copy(alpha = 0.65f), topLeft = Offset(tx, ty), alpha = 0.65f)
+                // 未唱部分：亮绿 58%（可读，不再叠双影）
+                drawText(lay, color = phosphor.copy(alpha = 0.58f), topLeft = Offset(tx, ty))
 
-                // 已唱部分：clip 到 sweep 区间，只画一层极亮绿白字芯 + 同色外发光（低透明度 Stroke，不填字腔）
-                clipRect(tx - 6f, ty - 10f, tx + lw * sweep, ty + lh + 10f) {
-                    drawText(lay, color = phosphor.copy(alpha = 0.22f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.20f))
-                    drawText(lay, color = phosphor.copy(alpha = 0.40f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.08f))
-                    drawText(lay, color = phosphor, topLeft = Offset(tx, ty))
-                    drawText(lay, color = Color(0xFFF0FFF4).copy(alpha = 0.88f), topLeft = Offset(tx, ty))
+                // 已唱部分：clip 到 sweep 区间，极薄外发光 + 纯色填充 + 亮芯（全部 FILL，无偏移）
+                clipRect(tx - 6f, ty - 8f, tx + lw * sweep, ty + lh + 8f) {
+                    drawText(lay, color = phosphor.copy(alpha = 0.30f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.035f))
+                    drawText(lay, color = Color(0xFF55FF99), topLeft = Offset(tx, ty))
+                    drawText(lay, color = Color(0xFFF2FFF6), topLeft = Offset(tx, ty))
                 }
 
-                // 短暂 glitch 重影（只在 g>0.05 时）：RGB 分离偏移
+                // 短暂 glitch 重影（只在换句后 350ms 的 g>0.05 窗口）：RGB 分离偏移
                 if (g > 0.05f) {
-                    val d = 2f + 14f * g
+                    val d = 2f + 8f * g
                     drawText(lay, color = Color(0xFFFF335C).copy(alpha = 0.45f * g), topLeft = Offset(tx - d, ty))
                     drawText(lay, color = Color(0xFF3DF2FF).copy(alpha = 0.45f * g), topLeft = Offset(tx + d, ty))
                 }
 
-                // scanning beam at the sweep edge
+                // scanning beam at the sweep edge（细线，不画粗方块）
                 if (sweep < 0.995f) {
                     val xx = tx + lw * sweep
-                    drawRect(color = phosphor.copy(alpha = 0.22f), topLeft = Offset(xx - 9f, ty - 4f), size = Size(18f, lh + 8f))
-                    drawRect(color = Color.White.copy(alpha = 0.85f), topLeft = Offset(xx - 1.5f, ty - 4f), size = Size(3f, lh + 8f))
+                    drawRect(color = phosphor.copy(alpha = 0.18f), topLeft = Offset(xx - 5f, ty - 4f), size = Size(10f, lh + 8f))
+                    drawRect(color = Color.White.copy(alpha = 0.75f), topLeft = Offset(xx - 1.25f, ty - 4f), size = Size(2.5f, lh + 8f))
                 }
             }
         }
