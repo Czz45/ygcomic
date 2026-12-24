@@ -1,10 +1,12 @@
 package com.yg.comic.music.lyrics
 
 /**
- * 371 歌词页 11 种整页舞台特效 —— 全部按 Zilux2 原版源码直译（AGPL-3.0）。
+ * 歌词页整页舞台特效，共 17 种：
+ * - 前 6 种为 372 新增的原生 AGSL GPU 舞台（`RuntimeShader` 片元着色器 + 原生逐词动效）
+ * - 后 11 种为 371 的 Zilux2 原版源码直译舞台（AGPL-3.0）
  *
  * - 枚举名 / key 是全组约定死的（B/C 组按同名接各自舞台函数），不要改。
- * - 本文件只放枚举元数据 + 基础逐词/行进度纯函数；11 套独立舞台绘制见各 Stage* 文件。
+ * - 本文件只放枚举元数据 + 基础逐词/行进度纯函数；17 套独立舞台绘制见各 Stage* 文件。
  * - 旧持久化 key（如 "classic" 或 370 的 key）经 [byKey] 一律兜底到 [FROSTED_SCROLL]。
  */
 enum class LyricEffect(
@@ -12,6 +14,12 @@ enum class LyricEffect(
     val label: String,
     val desc: String,
 ) {
+    STAR_DUST_GALAXY("star_dust_galaxy", "星尘银河", "银河旋臂星尘坠聚成字，星云随声呼吸"),
+    VOLUMETRIC_HALO("volumetric_halo", "丁达尔圣光", "体积圣光穿透雾海，歌词背环光盾随乐共鸣"),
+    SAND_GLITTER("sand_glitter", "流麻闪粉", "流麻颜料淌彩，歌词逐字凝金再散作星砂"),
+    MOON_STAIRWAY("moon_stairway", "月落星阶", "螺旋金阶直上巨月，月相随歌声渐盈"),
+    CRT_SIGNAL("crt_signal", "失真频道", "复古 CRT 监视器墙，换句信号撕裂噪波故障"),
+    NEON_FRACTAL("neon_fractal", "霓虹分形", "Menger 分形超空间隧道，霓虹灯管字逐词爆亮"),
     FROSTED_SCROLL("frosted_scroll", "磨砂滚动", "原版默认滚动歌词：居中大字滚动 + 逐词点亮"),
     AM_STYLE("am_style", "AM 样式", "原版 AM 舞台：左对齐大字歌词列 + 逐词扫白抬升"),
     VINYL("vinyl", "黑胶唱片", "原版黑胶唱片：唱片旋转 + 唱臂落下 + 歌词字幕"),

@@ -16,6 +16,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,6 +72,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -93,7 +97,7 @@ import kotlin.math.sin
 /**
  * 369 全屏歌词页。
  *
- *  - 顶部：返回 / 歌名-歌手 / 特效选择（11 种，可切换、持久化）/ 横屏切换
+ *  - 顶部：返回 / 歌名-歌手 / 特效选择（17 种，可切换、持久化）/ 横屏切换
  *  - 中部：逐词卡拉OK 歌词 + 特效（LyricEffect）
  *  - 底部：进度条（可拖动 seek）+ 上一首 / 播放暂停 / 下一首
  *  - 背景：封面 64×64 离线模糊 + 流光
@@ -272,8 +276,8 @@ fun LyricsScreen(
 }
 
 /**
- * 370 舞台调度：按 effect 把当前 doc 交给 11 个独立舞台之一。
- * 11 个舞台签名统一（lines/curIndex/posProvider/onSeek/cover/isWide/...）。
+ * 370/372 舞台调度：按 effect 把当前 doc 交给 17 个独立舞台之一。
+ * 17 个舞台签名统一（lines/curIndex/posProvider/onSeek/cover/isWide/...）。
  */
 @Composable
 private fun LyricsStageHost(
@@ -292,6 +296,30 @@ private fun LyricsStageHost(
 ) {
     Box(modifier.fillMaxSize()) {
         when (effect) {
+            LyricEffect.STAR_DUST_GALAXY -> StarDustGalaxyStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.VOLUMETRIC_HALO -> VolumetricHaloStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.SAND_GLITTER -> SandGlitterStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.MOON_STAIRWAY -> MoonStairwayStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.CRT_SIGNAL -> CrtSignalStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.NEON_FRACTAL -> CyberFractalStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
             LyricEffect.FROSTED_SCROLL -> DefaultFrostedStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
@@ -505,35 +533,42 @@ private fun LyricEffectPanel(
                 .clickable(enabled = false) {}
                 .padding(14.dp),
         ) {
-            Text("歌词特效（11 种）", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("歌词特效（${LyricEffect.entries.size} 种）", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
-            for (row in LyricEffect.entries.chunked(2)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (e in row) {
-                        val selected = e == current
-                        Box(
-                            Modifier.weight(1f)
-                                .background(
-                                    if (selected) Color(0xFF3482FF) else Color.White.copy(alpha = 0.08f),
-                                    RoundedCornerShape(12.dp),
-                                )
-                                .clickable { onPick(e) }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                        ) {
-                            Column {
-                                Text(
-                                    e.label,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                )
-                                Text(e.desc, color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.78f)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                for (row in LyricEffect.entries.chunked(2)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (e in row) {
+                            val selected = e == current
+                            Box(
+                                Modifier.weight(1f)
+                                    .background(
+                                        if (selected) Color(0xFF3482FF) else Color.White.copy(alpha = 0.08f),
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable { onPick(e) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                            ) {
+                                Column {
+                                    Text(
+                                        e.label,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                    Text(e.desc, color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp)
+                                }
                             }
                         }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
             }
         }
     }
