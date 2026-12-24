@@ -115,6 +115,8 @@ fun LyricsScreen(
 
     val clock = rememberLyricClock(controller)
     val posMs = clock.positionMs
+    val posProvider = remember { { clock.positionMs } }
+    val stageCoverArt = rememberStageCoverArt(context, track?.trackUri)
 
     LaunchedEffect(track?.trackUri, attempt) {
         val t = track ?: return@LaunchedEffect
@@ -149,7 +151,8 @@ fun LyricsScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        LyricsBackdrop(cover = cover, effect = effect, posMs = posMs)
+        val lines = doc?.lines ?: emptyList()
+        val curLineIndex = rememberCurrentLineIndex(lines, posProvider)
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             LyricsTopBar(
@@ -163,10 +166,21 @@ fun LyricsScreen(
 
             when {
                 state.hasTrack && doc != null -> {
-                    LyricBody(
-                        doc = doc!!,
-                        posMs = posMs,
+                    LyricsStageHost(
                         effect = effect,
+                        lines = lines,
+                        curIndex = curLineIndex,
+                        posProvider = posProvider,
+                        onSeek = { idx ->
+                            val l = lines.getOrNull(idx) ?: return@LyricsStageHost
+                            controller.seekTo(l.beginMs)
+                        },
+                        cover = stageCoverArt,
+                        isWide = landscape,
+                        playing = state.playing,
+                        durationMs = state.durationMs,
+                        trackTitle = track?.title.orEmpty(),
+                        trackArtist = track?.artist.orEmpty(),
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -193,6 +207,75 @@ fun LyricsScreen(
                     showEffectPanel = false
                 },
                 onDismiss = { showEffectPanel = false },
+            )
+        }
+    }
+}
+
+/**
+ * 370 舞台调度：按 effect 把当前 doc 交给 11 个独立舞台之一。
+ * 11 个舞台签名统一（lines/curIndex/posProvider/onSeek/cover/isWide/...）。
+ */
+@Composable
+private fun LyricsStageHost(
+    effect: LyricEffect,
+    lines: List<LyricLine>,
+    curIndex: Int,
+    posProvider: () -> Long,
+    onSeek: (Int) -> Unit,
+    cover: StageCoverArt,
+    isWide: Boolean,
+    playing: Boolean,
+    durationMs: Long,
+    trackTitle: String,
+    trackArtist: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier.fillMaxSize()) {
+        when (effect) {
+            LyricEffect.FROSTED_SCROLL -> FrostedScrollStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.AM_STYLE -> AmStyleStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.VINYL -> VinylStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.SCATTERED -> ScatteredStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.DEPTH_OVERLAY -> DepthOverlayStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.ROOM_3D -> Room3DStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.FLASH_SHARDS -> FlashShardsStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.INK_TEXT -> InkTextStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.GEOMETRIC -> GeometricStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.PV_SHORT -> PvShortStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.PIXEL_JOURNEY -> PixelJourneyStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
             )
         }
     }
@@ -340,250 +423,6 @@ private fun LyricsBottomBar(
 private fun fmtLyricTime(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(s / 60, s % 60)
-}
-
-// ============================ 背景 ============================
-
-@Composable
-private fun LyricsBackdrop(cover: ImageBitmap?, effect: LyricEffect, posMs: Long) {
-    Canvas(Modifier.fillMaxSize()) {
-        drawRect(Color(0xFF0B0B0F))
-        if (cover != null) {
-            val img = cover
-            val scale = maxOf(size.width / img.width, size.height / img.height)
-            val w = img.width * scale
-            val h = img.height * scale
-            drawImage(
-                img,
-                dstOffset = IntOffset(((size.width - w) / 2).toInt(), ((size.height - h) / 2).toInt()),
-                dstSize = IntSize(w.toInt(), h.toInt()),
-            )
-        }
-        drawRect(
-            brush = Brush.verticalGradient(
-                listOf(Color.Black.copy(alpha = 0.55f), Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.78f)),
-            ),
-        )
-        // 流光：8 秒扫过一条斜向高光；BREATH 特效时按节拍相位整体呼吸
-        if (effect == LyricEffect.BREATH) {
-            val b = 0.5f + 0.5f * sin(LyricEffectMath.beatPhase(posMs, 1200L) * Math.PI.toFloat())
-            drawRect(Color.White.copy(alpha = 0.04f + 0.05f * b))
-        } else {
-            val phase = LyricEffectMath.beatPhase(posMs, 8000L)
-            val bandX = size.width * (phase * 1.6f - 0.3f)
-            drawRect(
-                brush = Brush.linearGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.06f), Color.Transparent),
-                    start = Offset(bandX - size.width * 0.3f, 0f),
-                    end = Offset(bandX + size.width * 0.3f, size.height),
-                ),
-            )
-        }
-    }
-}
-
-// ============================ 歌词主体 ============================
-
-@Composable
-private fun LyricBody(
-    doc: LyricDocument,
-    posMs: Long,
-    effect: LyricEffect,
-    modifier: Modifier = Modifier,
-) {
-    val listState = rememberLazyListState()
-    val rawIndex = doc.indexAt(posMs)
-    val curIndex = rawIndex.coerceIn(0, (doc.lines.size - 1).coerceAtLeast(0))
-    LaunchedEffect(curIndex) {
-        if (doc.lines.isNotEmpty()) {
-            val target = (curIndex - 2).coerceAtLeast(0)
-            listState.animateScrollToItem(target)
-        }
-    }
-
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        items(doc.lines.size) { i ->
-            LyricLineItem(
-                line = doc.lines[i],
-                isCurrent = i == curIndex && rawIndex >= 0,
-                posMs = posMs,
-                effect = effect,
-                weight = LyricEffectMath.distanceWeight(i, curIndex),
-            )
-        }
-    }
-}
-
-@Composable
-private fun LyricLineItem(
-    line: LyricLine,
-    isCurrent: Boolean,
-    posMs: Long,
-    effect: LyricEffect,
-    weight: Float,
-) {
-    val progress = if (isCurrent) LyricEffectMath.lineProgress(line, posMs) else 0f
-    val enter = if (isCurrent) LyricEffectMath.enterProgress(line, posMs) else 1f
-    val beatPhase = LyricEffectMath.beatPhase(posMs)
-
-    val sung = Color.White
-    val unsung = Color.White.copy(alpha = 0.35f)
-
-    // ---- 行级几何 ----
-    val scale = when (effect) {
-        LyricEffect.SCALE -> if (isCurrent) 1.0f else 0.74f
-        LyricEffect.POP -> if (isCurrent) 1f + 0.05f * sin(beatPhase * Math.PI.toFloat()) else 0.95f
-        else -> 1f
-    }
-    val alpha = when (effect) {
-        LyricEffect.BLUR_FADE -> if (isCurrent) 1f else (weight * 0.45f).coerceAtMost(0.45f)
-        else -> if (isCurrent) 1f else 0.38f
-    }
-    val translateY = when (effect) {
-        LyricEffect.SLIDE_UP -> if (isCurrent) (1f - enter) * 28f else 0f
-        LyricEffect.WAVE -> if (isCurrent) sin(beatPhase * 2f * Math.PI.toFloat()) * 3f else 0f
-        else -> 0f
-    }
-
-    // ---- 文字样式 ----
-    val baseStyle = TextStyle(
-        fontSize = if (isCurrent) 22.sp else 17.sp,
-        lineHeight = if (isCurrent) 30.sp else 24.sp,
-        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-        textAlign = TextAlign.Center,
-    )
-
-    val annotated = remember(line, posMs, isCurrent, effect) {
-        buildLyricAnnotated(line, progress, isCurrent, sung, unsung, effect, posMs)
-    }
-
-    val modifier = Modifier
-        .fillMaxWidth()
-        .padding(vertical = if (isCurrent) 10.dp else 6.dp)
-        .graphicsLayer {
-            this.alpha = alpha
-            this.scaleX = scale
-            this.scaleY = scale
-            this.translationY = translateY
-        }
-
-    Box(modifier, contentAlignment = Alignment.Center) {
-        // 霓虹 / 发光特效：在文字层之下画一层辉光描边
-        if (isCurrent && (effect == LyricEffect.NEON || effect == LyricEffect.KARAOKE_GLOW)) {
-            Box(Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp)) {
-                GlowText(
-                    text = annotated,
-                    style = baseStyle,
-                    color = if (effect == LyricEffect.NEON) Color(0xFF7CE7FF) else Color(0xFFFFD166),
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
-        }
-        Text(
-            text = annotated,
-            style = baseStyle,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp),
-        )
-    }
-}
-
-/** 用 drawBehind nativeCanvas 画发光描边文字（叠在真 Text 之下）。 */
-@Composable
-private fun GlowText(text: AnnotatedString, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val layout = remember(text, style) { measurer.measure(text, style) }
-    val layer = remember { android.graphics.Paint() }
-    val wPx = with(density) { layout.size.width.toFloat() }
-    val hPx = with(density) { layout.size.height.toFloat() }
-    Box(
-        modifier = modifier
-            .width(with(density) { layout.size.width.toDp() })
-            .height(with(density) { layout.size.height.toDp() }),
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            layer.color = android.graphics.Color.TRANSPARENT
-            layer.style = android.graphics.Paint.Style.STROKE
-            layer.strokeWidth = with(density) { 1.5.dp.toPx() }
-            layer.setShadowLayer(with(density) { 8.dp.toPx() }, 0f, 0f, color.toArgbCompat())
-            layer.textSize = with(density) { style.fontSize.toPx() }
-            drawContext.canvas.nativeCanvas.drawText(text.text, 0f, hPx * 0.8f, layer)
-        }
-    }
-}
-
-private fun Color.toArgbCompat(): Int = android.graphics.Color.argb(
-    (alpha * 255).toInt().coerceIn(0, 255),
-    (red * 255).toInt().coerceIn(0, 255),
-    (green * 255).toInt().coerceIn(0, 255),
-    (blue * 255).toInt().coerceIn(0, 255),
-)
-
-/** 生成逐词/逐字着色的 AnnotatedString。 */
-private fun buildLyricAnnotated(
-    line: LyricLine,
-    progress: Float,
-    isCurrent: Boolean,
-    sung: Color,
-    unsung: Color,
-    effect: LyricEffect,
-    posMs: Long,
-): AnnotatedString {
-    val sb = AnnotatedString.Builder()
-    if (line.words.isNotEmpty() && isCurrent) {
-        if (effect == LyricEffect.TYPEWRITER) {
-            // 打字机：未唱字符透明，唱过的直接全白（不渐变）
-            for (w in line.words) {
-                val wp = LyricEffectMath.wordProgress(w, posMs)
-                val c = if (wp > 0f) sung else Color.Transparent
-                sb.append(w.text)
-                sb.addStyle(SpanStyle(color = c), sb.length - w.text.length, sb.length)
-            }
-        } else {
-            for (w in line.words) {
-                val wp = LyricEffectMath.wordProgress(w, posMs)
-                val c = lerpColor(unsung, sung, wp)
-                sb.append(w.text)
-                sb.addStyle(SpanStyle(color = c), sb.length - w.text.length, sb.length)
-            }
-        }
-    } else if (line.words.isNotEmpty()) {
-        // 非当前行：拼回整行文本。BLUR_FADE 用较淡的灰；其余按普通灰
-        for (w in line.words) sb.append(w.text)
-        val c = if (effect == LyricEffect.BLUR_FADE) Color.White.copy(alpha = 0.22f) else unsung
-        sb.addStyle(SpanStyle(color = c), 0, sb.length)
-    } else {
-        sb.append(line.text)
-        if (isCurrent) {
-            if (effect == LyricEffect.TYPEWRITER) {
-                // 行级打字机：按 lineProgress 切出前缀可见
-                val n = (line.text.length * progress).toInt().coerceIn(0, line.text.length)
-                sb.addStyle(SpanStyle(color = Color.Transparent), 0, sb.length)
-                sb.addStyle(SpanStyle(color = sung), 0, n)
-            } else {
-                sb.addStyle(SpanStyle(color = sung), 0, sb.length)
-            }
-        } else {
-            sb.addStyle(SpanStyle(color = unsung), 0, sb.length)
-        }
-    }
-    return sb.toAnnotatedString()
-}
-
-private fun lerpColor(a: Color, b: Color, t: Float): Color {
-    val tt = t.coerceIn(0f, 1f)
-    return Color(
-        red = a.red + (b.red - a.red) * tt,
-        green = a.green + (b.green - a.green) * tt,
-        blue = a.blue + (b.blue - a.blue) * tt,
-        alpha = a.alpha + (b.alpha - a.alpha) * tt,
-    )
 }
 
 // ============================ 特效面板 ============================
