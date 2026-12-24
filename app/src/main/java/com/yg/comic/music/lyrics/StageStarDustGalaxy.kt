@@ -228,7 +228,7 @@ private fun sdgBuildTargets(
         textSize = fontSizePx
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    ac.drawText(text, 0f, -layout.firstBaseline.let { baseline -> baseline + 0f }, paint)
+    ac.drawText(text, 0f, layout.firstBaseline + 0f, paint)
     bmp.setHasAlpha(true)
 
     val px = IntArray(bw * bh)

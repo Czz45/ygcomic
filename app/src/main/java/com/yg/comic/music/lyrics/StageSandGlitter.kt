@@ -36,6 +36,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.abs
@@ -290,8 +291,9 @@ fun SandGlitterStage(
 
         // 当前句文字布局（字号 / 折行），remember 缓存
         val curLine = lines.getOrNull(idx)
-        val layout = remember(idx, w, h, curLine?.text) {
-            sgMeasureLine(curLine, w, h, measurer, isWide)
+        val density = LocalDensity.current.density
+        val layout = remember(idx, w, h, curLine?.text, density) {
+            sgMeasureLine(curLine, w, h, measurer, isWide, density)
         }
 
         // 当前句字形采样点（离屏 Bitmap 抽样）——只算一次
@@ -382,6 +384,7 @@ private fun sgMeasureLine(
     h: Float,
     measurer: TextMeasurer,
     isWide: Boolean,
+    density: Float = 2.75f,
 ): SgLineLayout? {
     if (line == null) return null
     val txt = line.text
@@ -393,10 +396,9 @@ private fun sgMeasureLine(
     val maxW = w * 0.86f
     if (approx > maxW) fs *= maxW / approx
     val style = TextStyle(
-        fontSize = (fs / 1f).sp,
+        fontSize = (fs / density).sp,
         fontWeight = FontWeight.Black,
     )
-    // 用 density-agnostic 的 sp（沿用 CandyStage 的做法：sp 已按 density 缩放）
     val layout = measurer.measure(AnnotatedString(txt), style, maxLines = 2)
     val lw = layout.size.width.toFloat()
     val lh = layout.size.height.toFloat()
