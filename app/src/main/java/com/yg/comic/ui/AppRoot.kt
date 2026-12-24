@@ -211,8 +211,18 @@ fun AppRoot(store: SettingsStore) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(
                     WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
                 )) {
-                    MusicShelfScreen(repo, bottomClearance = shelfBottomClearance)
+                    MusicShelfScreen(
+                        repo,
+                        bottomClearance = shelfBottomClearance,
+                        onOpenLyrics = { navController.navigate("lyrics") },
+                    )
                 }
+            }
+            composable("lyrics") {
+                com.yg.comic.music.lyrics.LyricsScreen(
+                    store = store,
+                    onBack = { navController.popBackStack() },
+                )
             }
             composable(Tab.Settings.route) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(

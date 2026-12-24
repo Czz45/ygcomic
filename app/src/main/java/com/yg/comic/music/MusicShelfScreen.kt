@@ -37,6 +37,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun MusicShelfScreen(
     repo: BookRepository,
     bottomClearance: androidx.compose.ui.unit.Dp,
+    onOpenLyrics: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val controller = remember { MusicController.get(context) }
@@ -83,6 +84,11 @@ fun MusicShelfScreen(
             SmallTopAppBar(
                 title = if (tracks.isEmpty()) "音乐" else "音乐 · ${tracks.size} 首",
                 actions = {
+                    if (state.hasTrack) {
+                        IconButton(onClick = onOpenLyrics) {
+                            Icon(Icons.Filled.Lyrics, contentDescription = "歌词页")
+                        }
+                    }
                     IconButton(onClick = { folderPicker.launch(null) }) {
                         Icon(Icons.Filled.CreateNewFolder, contentDescription = "添加歌曲文件夹")
                     }
