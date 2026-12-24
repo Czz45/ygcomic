@@ -1,8 +1,8 @@
 {
-  "size": 38510058,
-  "version": "0.1.364",
-  "code": 364,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.364/YGComic-0.1.364-release.apk",
-  "sha256": "cd7bce5d05a8dfa139f2b607ef82aead83270a18b52e76d6e3bde41eaecee936",
-  "notes": "## 0.1.364（测试版）\n\n- 修番茄小说正文为空：reader 页 window.__INITIAL_STATE__ 的提取改括号配对\n- 顺带修 InternalSourcesTest 过期引用\n- app versionCode 364"
+  "size": 38526513,
+  "version": "0.1.365",
+  "code": 365,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.365/YGComic-0.1.365-release.apk",
+  "sha256": "03763fa1db803b558374d89d5461349fd66a6ba844ffc0f11b071a0083376320",
+  "notes": "## 0.1.365（测试版）\n\n- 新增七猫小说独立书源 QimaoProvider：搜索 / 详情 / 目录 / 正文 / 下一章，七猫榜单可直接点进详情\n- 首页推荐流封面补齐：七猫榜单按书名+book_id 搜索接口补 image_link，番茄最近更新用 /api/book/info 补 thumbUrl\n- 修七猫榜单点不开、很多书要进详情才有封面的问题\n- app versionCode 365"
 }
