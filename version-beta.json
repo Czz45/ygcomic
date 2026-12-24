@@ -1,8 +1,8 @@
 {
-  "size": 38780627,
-  "version": "0.1.370",
-  "code": 370,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.370/YGComic-0.1.370-release.apk",
-  "sha256": "2469c83854a82cf4c0a8d79719177ecbee0470acd2d85da296782494a18ee389",
-  "notes": "## 0.1.370（测试版）\n\n- 歌词修复：本地 .lrc 优先直接命中不联网；按时长 + 歌手防错配；切歌进度归零；逐字偏移与多标签/编码丢句修复\n- 11 个 Zilux2 舞台特效重做：满屏散布/远近穿梭/错位构图、封面真模糊背景、横竖屏适配\n- 说明：本次未做模拟器/真机截图验收\n"
+  "size": 38784524,
+  "version": "0.1.371",
+  "code": 371,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.371/YGComic-0.1.371-release.apk",
+  "sha256": "5d3e3df810f2cf8278f1984fd1d743fe25881dcb3f2026b33d1ebe6546ea86d3",
+  "notes": "## 0.1.371（测试版）\n\n- 11 个歌词舞台全部按 Zilux2 原版源码直译：磨砂滚动（默认）、AM 样式、黑胶唱片、零散、重合、3D 房间、文闪、纯字、拼合、糖果飞行、像素旅途；去掉歌词圆角卡片框\n- 真全屏铺满 + 顶栏/底部播放条悬浮 4 秒自动隐藏，点屏幕唤出\n- 按用户要求本次跳过单测与模拟器截图验收\n"
 }
