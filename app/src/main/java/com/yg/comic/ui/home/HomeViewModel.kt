@@ -601,4 +601,155 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
             }
         }
     }
+
+    // ═══════════════════ 368：听书 / 漫画封面推荐流（独立状态，不与小说钻取态互串）═══════════════════
+
+    private val _audioFeedKey = MutableStateFlow("fanqie") // "fanqie" 或 "src:<id>"
+    val audioFeedKey: StateFlow<String> = _audioFeedKey.asStateFlow()
+
+    private val _audioFeedCat = MutableStateFlow(HomeFeedHelper.AUDIO_CATEGORIES.first())
+    val audioFeedCat: StateFlow<String> = _audioFeedCat.asStateFlow()
+
+    private val _audioFeedBooks = MutableStateFlow<List<SourcedBook>>(emptyList())
+    val audioFeedBooks: StateFlow<List<SourcedBook>> = _audioFeedBooks.asStateFlow()
+
+    private val _audioFeedLoading = MutableStateFlow(false)
+    val audioFeedLoading: StateFlow<Boolean> = _audioFeedLoading.asStateFlow()
+
+    private val _audioFeedError = MutableStateFlow("")
+    val audioFeedError: StateFlow<String> = _audioFeedError.asStateFlow()
+
+    private var audioFeedJob: Job? = null
+    private var audioFeedLoadedKey: String = ""
+
+    /** 听书非番茄源可用分类胶囊（无分类时由 UI 用关键词搜索胶囊兜底） */
+    fun audioSourceCategories(src: BookSourceEntity): List<ExploreCategory> =
+        if (HomeFeedHelper.isFanqieAudioSource(src)) emptyList()
+        else parseExploreCategories(src.json).filter { it.url.isNotBlank() && it.url != "filter" }
+
+    fun loadAudioFeed(
+        src: BookSourceEntity?,
+        categoryKey: String? = null,
+        force: Boolean = false,
+        allSources: List<BookSourceEntity> = enabledSources.value,
+    ) {
+        val isFanqie = src == null || HomeFeedHelper.isFanqieAudioSource(src)
+        val entity = if (isFanqie) HomeFeedHelper.fanqieAudioEntity(allSources) else src!!
+        val sourceKey = if (isFanqie) "fanqie" else "src:${entity.id}"
+        val cat = categoryKey?.takeIf { it.isNotBlank() } ?: run {
+            if (isFanqie) {
+                // 从其它源的分类 URL 切回番茄听书时，不能拿上一个源的 URL 当番茄搜索词，须回落到合法分类关键词
+                _audioFeedCat.value.takeIf { prev -> HomeFeedHelper.AUDIO_CATEGORIES.contains(prev) }
+                    ?: HomeFeedHelper.AUDIO_CATEGORIES.first()
+            } else audioSourceCategories(entity).firstOrNull()?.url ?: HomeFeedHelper.AUDIO_CATEGORIES.first()
+        }
+        _audioFeedKey.value = sourceKey
+        _audioFeedCat.value = cat
+        val cacheKey = "$sourceKey|$cat"
+        if (!force && audioFeedLoadedKey == cacheKey && _audioFeedBooks.value.isNotEmpty()) return
+
+        audioFeedJob?.cancel()
+        audioFeedJob = viewModelScope.launch(Dispatchers.IO) {
+            _audioFeedLoading.value = true
+            _audioFeedError.value = ""
+            if (_audioFeedBooks.value.isEmpty() || audioFeedLoadedKey != cacheKey) {
+                _audioFeedBooks.value = emptyList()
+            }
+            try {
+                val result: Result<List<SourcedBook>> = runCatching {
+                    if (isFanqie) {
+                        HomeFeedHelper.loadFanqieAudioRecommend(cat, 30).map { b -> SourcedBook(b, entity) }
+                    } else {
+                        val cats = audioSourceCategories(entity)
+                        val books: List<SearchBook> = when {
+                            cat.startsWith("kw:") -> SourceRepository.search(entity.json, cat.removePrefix("kw:"), 1).getOrThrow()
+                            cats.isNotEmpty() -> SourceRepository.explore(entity.json, cat, 1).getOrThrow()
+                            else -> SourceRepository.search(entity.json, cat, 1).getOrThrow()
+                        }.filter { it.bookUrl.isNotBlank() }
+                        mergeBooks(books.map { it to entity })
+                    }
+                }
+                result.onSuccess { list ->
+                    _audioFeedBooks.value = list
+                    if (list.isNotEmpty()) audioFeedLoadedKey = cacheKey
+                    else _audioFeedError.value = "「${cat.removePrefix("kw:")}」暂未找到有声书，可换分类或点重试"
+                }.onFailure { e ->
+                    _audioFeedBooks.value = emptyList()
+                    _audioFeedError.value = "听书加载失败：${e.message ?: "网络异常"}"
+                }
+            } finally {
+                _audioFeedLoading.value = false
+            }
+        }
+    }
+
+    private val _comicFeedSourceKey = MutableStateFlow("auto") // "auto" = 精选漫画源；其余 "src:<id>"
+    val comicFeedSourceKey: StateFlow<String> = _comicFeedSourceKey.asStateFlow()
+
+    private val _comicFeedCat = MutableStateFlow("")
+    val comicFeedCat: StateFlow<String> = _comicFeedCat.asStateFlow()
+
+    private val _comicFeedBooks = MutableStateFlow<List<SourcedBook>>(emptyList())
+    val comicFeedBooks: StateFlow<List<SourcedBook>> = _comicFeedBooks.asStateFlow()
+
+    private val _comicFeedLoading = MutableStateFlow(false)
+    val comicFeedLoading: StateFlow<Boolean> = _comicFeedLoading.asStateFlow()
+
+    private val _comicFeedError = MutableStateFlow("")
+    val comicFeedError: StateFlow<String> = _comicFeedError.asStateFlow()
+
+    private var comicFeedJob: Job? = null
+    private var comicFeedLoadedKey: String = ""
+
+    /** 漫画源分类胶囊：Mihon 给「热门/最近更新」，普通源给 exploreUrl 分类（过滤 filter 占位项） */
+    fun comicSourceCategories(src: BookSourceEntity): List<ExploreCategory> =
+        if (isMihonSource(src)) listOf(ExploreCategory("热门", "popular"), ExploreCategory("最近更新", "latest"))
+        else parseExploreCategories(src.json).filter { it.url.isNotBlank() && it.url != "filter" }
+
+    fun loadComicFeed(src: BookSourceEntity?, categoryUrl: String? = null, force: Boolean = false, sourceKeyOverride: String? = null) {
+        if (src == null) {
+            _comicFeedSourceKey.value = "auto"
+            _comicFeedBooks.value = emptyList()
+            _comicFeedError.value = "当前体系还没有可用的漫画源，请到书源页启用漫画源"
+            return
+        }
+        val sourceKey = sourceKeyOverride ?: "src:${src.id}"
+        val cats = comicSourceCategories(src)
+        val cat = categoryUrl?.takeIf { it.isNotBlank() } ?: run {
+            if (isMihonSource(src)) "popular" else cats.firstOrNull()?.url.orEmpty()
+        }
+        _comicFeedSourceKey.value = sourceKey
+        _comicFeedCat.value = cat
+        val cacheKey = "$sourceKey|$cat"
+        if (!force && comicFeedLoadedKey == cacheKey && _comicFeedBooks.value.isNotEmpty()) return
+
+        comicFeedJob?.cancel()
+        comicFeedJob = viewModelScope.launch(Dispatchers.IO) {
+            _comicFeedLoading.value = true
+            _comicFeedError.value = ""
+            if (comicFeedLoadedKey != cacheKey || _comicFeedBooks.value.isEmpty()) {
+                _comicFeedBooks.value = emptyList()
+            }
+            try {
+                val result: Result<List<SourcedBook>> = runCatching {
+                    val books: List<SearchBook> = when {
+                        cat.startsWith("kw:") -> SourceRepository.search(src.json, cat.removePrefix("kw:"), 1).getOrThrow()
+                        cat.isNotBlank() -> SourceRepository.explore(src.json, cat, 1).getOrThrow()
+                        else -> SourceRepository.search(src.json, HomeFeedHelper.COMIC_FALLBACK_KEYWORDS.first(), 1).getOrThrow()
+                    }.filter { it.bookUrl.isNotBlank() }
+                    mergeBooks(books.map { it to src })
+                }
+                result.onSuccess { list ->
+                    _comicFeedBooks.value = list
+                    if (list.isNotEmpty()) comicFeedLoadedKey = cacheKey
+                    else _comicFeedError.value = "该来源暂时没有返回书籍，可换分类/源或点重试"
+                }.onFailure { e ->
+                    _comicFeedBooks.value = emptyList()
+                    _comicFeedError.value = "漫画加载失败：${e.message ?: "网络异常"}"
+                }
+            } finally {
+                _comicFeedLoading.value = false
+            }
+        }
+    }
 }
