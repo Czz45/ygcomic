@@ -215,8 +215,10 @@ fun AppRoot(store: SettingsStore) {
                 }
             }
             composable(Tab.Settings.route) {
-                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
-                    SettingsScreen(repo, store, navController)
+                Box(Modifier.fillMaxSize().windowInsetsPadding(
+                    WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+                )) {
+                    SettingsScreen(repo, store, navController, bottomClearance = shelfBottomClearance)
                 }
             }
             composable(

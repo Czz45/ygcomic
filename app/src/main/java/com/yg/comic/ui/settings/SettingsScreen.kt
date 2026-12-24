@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -52,6 +53,7 @@ fun SettingsScreen(
     repo: BookRepository,
     store: SettingsStore,
     nav: NavController,
+    bottomClearance: Dp = 0.dp,
     vm: SettingsViewModel = viewModel { SettingsViewModel(repo, store) },
 ) {
     val context = LocalContext.current
@@ -146,23 +148,12 @@ fun SettingsScreen(
     Scaffold { _ ->
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(bottom = bottomClearance + 24.dp),
         ) {
             item { LargeTitle(title = "设置") }
 
-            item { SectionTitle("朗读") }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    ArrowPreference(
-                        title = "朗读设置",
-                        summary = "管理多套朗读配置：系统 / 网络 / 本地大模型，各自独立 API Key、音色、语速",
-                        startAction = { PrefIcon(Icons.Filled.RecordVoiceOver) },
-                        onClick = { nav.navigate("tts_settings") },
-                    )
-                }
-            }
-
-            item { SectionTitle("书源") }
+            // 1. 内容与书源
+            item { SectionTitle("内容与书源") }
             item {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     ArrowPreference(
@@ -171,12 +162,12 @@ fun SettingsScreen(
                         startAction = { PrefIcon(Icons.Filled.Cloud) },
                         onClick = { nav.navigate("book_source") },
                     )
-                }
-            }
-
-            item { SectionTitle("源插件") }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    ArrowPreference(
+                        title = "替换 / 净化规则",
+                        summary = "去广告、去乱码、替换正文与标题；支持导入分享的替换规则",
+                        startAction = { PrefIcon(Icons.Filled.FilterAlt) },
+                        onClick = { nav.navigate("replace_rules") },
+                    )
                     val ps = pluginStatus
                     ArrowPreference(
                         title = when (ps) {
@@ -193,64 +184,33 @@ fun SettingsScreen(
                         startAction = { PrefIcon(Icons.Filled.Extension) },
                         onClick = { vm.refreshPlugin() },
                     )
-                }
-            }
-
-            item { SectionTitle("净化") }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     ArrowPreference(
-                        title = "替换 / 净化规则",
-                        summary = "去广告、去乱码、替换正文与标题；支持导入分享的替换规则",
-                        startAction = { PrefIcon(Icons.Filled.FilterAlt) },
-                        onClick = { nav.navigate("replace_rules") },
+                        title = "添加来源文件夹",
+                        summary = "点击选择本地文件夹作为来源",
+                        startAction = { PrefIcon(Icons.Filled.Add) },
+                        onClick = { pickFolder.launch(null) },
                     )
-                }
-            }
-
-            item { SectionTitle("备份与迁移") }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    // 导入进行中：这一行本身变成进度条（从左往右变蓝），不再是"点一下没反应、只有一行小字"
-                    if (importing) {
-                        ActionProgressRow(
-                            title = "导入「阅读」备份",
-                            label = importProgress.ifBlank { "正在导入书源与书…" },
-                            progress = importFraction,
-                            modifier = Modifier.padding(6.dp),
-                        )
-                    } else {
+                    sources.forEach { s ->
                         ArrowPreference(
-                            title = "导入「阅读」备份",
-                            summary = "选阅读(Legado)的 backup.zip：先导入全部书源，再按书名/章节对齐导入书籍与进度",
-                            startAction = { PrefIcon(Icons.Filled.Restore) },
-                            onClick = {
-                                pickBackup.launch(
-                                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
-                                )
-                            },
+                            title = s.displayName,
+                            summary = "${s.uri}（点击移除）",
+                            startAction = { PrefIcon(Icons.Filled.Folder) },
+                            onClick = { vm.removeSource(s.id) },
                         )
                     }
                 }
             }
 
-            item { SectionTitle("外观") }
+            // 2. 阅读与朗读
+            item { SectionTitle("阅读与朗读") }
             item {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    OverlayDropdownPreference(
-                        items = themeLabels,
-                        selectedIndex = ThemeMode.entries.indexOf(theme).coerceAtLeast(0),
-                        title = "主题",
-                        summary = "跟随系统 / 浅色 / 深色",
-                        startAction = { PrefIcon(Icons.Filled.Palette) },
-                        onSelectedIndexChange = { vm.setTheme(ThemeMode.entries[it]) },
+                    ArrowPreference(
+                        title = "朗读设置",
+                        summary = "管理多套朗读配置：系统 / 网络 / 本地大模型，各自独立 API Key、音色、语速",
+                        startAction = { PrefIcon(Icons.Filled.RecordVoiceOver) },
+                        onClick = { nav.navigate("tts_settings") },
                     )
-                }
-            }
-
-            item { SectionTitle("阅读") }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     OverlayDropdownPreference(
                         items = directionLabels,
                         selectedIndex = PageDirection.entries.indexOf(direction).coerceAtLeast(0),
@@ -287,59 +247,18 @@ fun SettingsScreen(
                         format = { "${String.format("%.1f", it)}x" },
                         onValueChange = { vm.setSensitivity(it) },
                     )
-                }
-            }
-
-            item { SectionTitle("来源文件夹") }
-            items(sources.size) { idx ->
-                val s = sources[idx]
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    ArrowPreference(
-                        title = s.displayName,
-                        summary = s.uri,
-                        startAction = { PrefIcon(Icons.Filled.Folder) },
-                        onClick = { vm.removeSource(s.id) },
-                    )
-                }
-            }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    ArrowPreference(
-                        title = "添加来源文件夹",
-                        summary = "点击选择",
-                        startAction = { PrefIcon(Icons.Filled.Add) },
-                        onClick = { pickFolder.launch(null) },
+                    SwitchPreference(
+                        checked = autoCropEnabled,
+                        onCheckedChange = { scope.launch { store.setAutoCropEnabled(it) } },
+                        title = "自动裁剪白边",
+                        summary = "裁掉漫画页四周的纯白或纯黑边，默认关闭避免误裁",
+                        startAction = { PrefIcon(Icons.Filled.CropFree) },
                     )
                 }
             }
 
-            item { SectionTitle("缓存") }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    SliderPreference(
-                        title = "磁盘缓存上限",
-                        value = cacheLimit.toFloat(),
-                        valueRange = 128f..2048f,
-                        steps = 6,
-                        format = { "${it.toInt()} MB" },
-                        onValueChange = { vm.setCacheLimit(it.toInt()) },
-                    )
-                    Text(
-                        "当前缓存 ${cacheSize / 1024 / 1024} MB（不含原始导入文件）",
-                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                    ArrowPreference(
-                        title = "清空缓存",
-                        summary = "仅清理临时/解码缓存，不删除原始文件",
-                        startAction = { PrefIcon(Icons.Filled.Delete) },
-                        onClick = { showClearConfirm = true },
-                    )
-                }
-            }
-
-            item { SectionTitle("漫画超级分辨率") }
+            // 3. 漫画超分
+            item { SectionTitle("漫画超分") }
             item {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     SwitchPreference(
@@ -373,13 +292,6 @@ fun SettingsScreen(
                             scope.launch { store.setSrCacheQuotaMb(srQuotaOptions[index]) }
                         },
                     )
-                    SwitchPreference(
-                        checked = autoCropEnabled,
-                        onCheckedChange = { scope.launch { store.setAutoCropEnabled(it) } },
-                        title = "自动裁剪白边",
-                        summary = "裁掉漫画页四周的纯白或纯黑边，默认关闭避免误裁",
-                        startAction = { PrefIcon(Icons.Filled.CropFree) },
-                    )
                     OverlayDropdownPreference(
                         items = srModelLabels,
                         selectedIndex = srModels.indexOf(srModel).coerceAtLeast(0),
@@ -395,7 +307,7 @@ fun SettingsScreen(
                         },
                     )
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Button(
@@ -421,9 +333,58 @@ fun SettingsScreen(
                 }
             }
 
-            item { SectionTitle("阅读统计") }
+            // 4. 外观与数据
+            item { SectionTitle("外观与数据") }
             item {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    OverlayDropdownPreference(
+                        items = themeLabels,
+                        selectedIndex = ThemeMode.entries.indexOf(theme).coerceAtLeast(0),
+                        title = "主题",
+                        summary = "跟随系统 / 浅色 / 深色",
+                        startAction = { PrefIcon(Icons.Filled.Palette) },
+                        onSelectedIndexChange = { vm.setTheme(ThemeMode.entries[it]) },
+                    )
+                    SliderPreference(
+                        title = "磁盘缓存上限",
+                        value = cacheLimit.toFloat(),
+                        valueRange = 128f..2048f,
+                        steps = 6,
+                        format = { "${it.toInt()} MB" },
+                        onValueChange = { vm.setCacheLimit(it.toInt()) },
+                    )
+                    Text(
+                        "当前缓存 ${cacheSize / 1024 / 1024} MB（不含原始导入文件）",
+                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                    ArrowPreference(
+                        title = "清空缓存",
+                        summary = "仅清理临时/解码缓存，不删除原始文件",
+                        startAction = { PrefIcon(Icons.Filled.Delete) },
+                        onClick = { showClearConfirm = true },
+                    )
+                    // 导入进行中：这一行本身变成进度条（从左往右变蓝），不再是"点一下没反应、只有一行小字"
+                    if (importing) {
+                        ActionProgressRow(
+                            title = "导入「阅读」备份",
+                            label = importProgress.ifBlank { "正在导入书源与书…" },
+                            progress = importFraction,
+                            modifier = Modifier.padding(6.dp),
+                        )
+                    } else {
+                        ArrowPreference(
+                            title = "导入「阅读」备份",
+                            summary = "选阅读(Legado)的 backup.zip：先导入全部书源，再按书名/章节对齐导入书籍与进度",
+                            startAction = { PrefIcon(Icons.Filled.Restore) },
+                            onClick = {
+                                pickBackup.launch(
+                                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+                                )
+                            },
+                        )
+                    }
                     ArrowPreference(
                         title = "阅读时长",
                         summary = "今日 ${formatDuration(readStats.todayMs)} · 累计 ${formatDuration(readStats.totalMs)}",
@@ -433,7 +394,8 @@ fun SettingsScreen(
                 }
             }
 
-            item { SectionTitle("关于与更新") }
+            // 5. 关于与诊断
+            item { SectionTitle("关于与诊断") }
             item {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     SwitchPreference(
@@ -444,10 +406,6 @@ fun SettingsScreen(
                         else "已关闭：只检测正式版本",
                         startAction = { PrefIcon(Icons.Filled.Science) },
                     )
-                }
-            }
-            item {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     // 检测/下载进行中：同一行变成进度条（下载有百分比，检测用扫动）
                     when (val st = updateState) {
                         is SettingsViewModel.UpdateState.Checking -> ActionProgressRow(
@@ -469,9 +427,9 @@ fun SettingsScreen(
                             onClick = { vm.checkUpdate() },
                         )
                     }
+                    DiagnosticLogPreference(embedded = true)
                 }
             }
-            item { DiagnosticLogPreference() }
         }
     }
 
@@ -561,7 +519,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun DiagnosticLogPreference() {
+private fun DiagnosticLogPreference(embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sessions by remember { mutableStateOf<List<DiagSession>>(emptyList()) }
@@ -585,7 +543,7 @@ private fun DiagnosticLogPreference() {
         selected = session
         body = AppDiagnostics.readSession(session.fileName)
     }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+    val entry: @Composable () -> Unit = {
         ArrowPreference(
             title = "诊断日志",
             summary = "按每次启动分开保存，可选会话导出",
@@ -598,6 +556,13 @@ private fun DiagnosticLogPreference() {
                 }
             },
         )
+    }
+    if (embedded) {
+        entry()
+    } else {
+        Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+            entry()
+        }
     }
     if (sessions.isNotEmpty()) {
         OverlayDialog(show = true, title = "诊断日志", onDismissRequest = { sessions = emptyList() }) {
