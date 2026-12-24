@@ -1,8 +1,8 @@
 {
-  "size": 38682323,
-  "version": "0.1.369",
-  "code": 369,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.369/YGComic-0.1.369-release.apk",
-  "sha256": "ec90d5b5edda06590e8beca1c46fc0ab63e7e500e2aeedca8f7eb53683372afe",
-  "notes": "## 0.1.369（测试版）\n\n- 新增歌词页：11 种 Zilux2 风格歌词特效（磨砂滚动 / AM 样式 / 黑胶唱片 / 零散手写 / 重合景深 / 3D 房间 / 文闪碎片 / 纯字墨迹 / 几何色块 / PV 文字短片 / 像素旅途），可随时切换并记住选择\n- 歌词回退链：本地 .lrc → AMLL → 网易 YRC → 酷狗 KRC；逐词/逐行卡拉OK点亮\n- 横屏适配 + 手动横屏按钮；封面模糊 + 流光背景（只算一次并缓存）\n- 听书（AUDIOBOOK）不给歌词入口\n- 说明：节拍动效暂用时间相位模拟、未接真实音频 DSP；11 种特效真机观感待实测\n- versionCode 369 / versionName 0.1.369"
+  "size": 38780627,
+  "version": "0.1.370",
+  "code": 370,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.370/YGComic-0.1.370-release.apk",
+  "sha256": "2469c83854a82cf4c0a8d79719177ecbee0470acd2d85da296782494a18ee389",
+  "notes": "## 0.1.370（测试版）\n\n- 歌词修复：本地 .lrc 优先直接命中不联网；按时长 + 歌手防错配；切歌进度归零；逐字偏移与多标签/编码丢句修复\n- 11 个 Zilux2 舞台特效重做：满屏散布/远近穿梭/错位构图、封面真模糊背景、横竖屏适配\n- 说明：本次未做模拟器/真机截图验收\n"
 }
