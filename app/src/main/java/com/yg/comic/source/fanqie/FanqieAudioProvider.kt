@@ -6,6 +6,13 @@ import com.yg.comic.source.ParseResult
 import com.yg.comic.source.SearchBook
 import com.yg.comic.source.SourceChapter
 import com.yg.comic.source.SourceProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -32,8 +39,12 @@ import javax.crypto.spec.SecretKeySpec
  *  - 搜索  没有原生听书搜索接口：先走番茄小说搜索拿小说 book_id，
  *          再 toneinfo(小说 book_id).data.audio_tones[].abook_id 拿音频书 id
  *
- * bookUrl 约定：`fya:<audioBookId>`；chapterUrl 约定：`fya:<audioBookId>-<itemId>`。
- * chapter content 的 text 约定：解密后写到本地缓存的 `file://` 地址（MediaPlayer 直接可播）。
+ * bookUrl 约定（向后兼容旧书架）：
+ *  - 真人听书：`fya:r:<abookId>:<novelId>`，旧格式 `fya:<audioBookId>` 同样可解析；
+ *  - AI 多音色（TTS）：`fya:t:<toneId>:<novelBookId>`；
+ *  - chapterUrl：`fya:c:<toneId>:<bookId>:<itemId>`（旧 `fya:<abookId>-<itemId>` 也可解析）。
+ * chapter content 的 text 约定：解密后写到本地缓存的 `file://` 地址（MediaPlayer 直接可播）；
+ * 若接口直接返回未加密明文 URL，同样下载落地为本地 `file://`。
  */
 object FanqieAudioProvider : SourceProvider {
     override val providerId: String = "fanqieaudio"
@@ -46,31 +57,75 @@ object FanqieAudioProvider : SourceProvider {
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
     private const val UA_PC =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    private const val UA_APP =
+        "com.dragon.read/65132 (Linux; U; Android 13) Cronet/95.0.4638.74"
 
     /** 拼接音频缓存的根目录，在 YGComicApp.onCreate 里赋值（应用 cacheDir）。 */
     @Volatile
     var audioCacheDir: File? = null
 
-    // ---------- 基础工具 ----------
+    /** 外部（设备注册 / 签名预研）可注入真实注册的 deviceId / iid；未注入时用长效随机的非零值兜底。 */
+    @Volatile
+    private var customDeviceId: String? = null
 
-    /** `fya:<audioBookId>` → audioBookId */
-    private fun audioBookIdOf(url: String): String =
-        url.trim().removePrefix("fya:").trim().trim('/')
+    @Volatile
+    private var customIid: String? = null
 
-    /** `fya:<audioBookId>-<itemId>` → itemId（itemId 里不会出现 '-'） */
-    private fun itemIdOf(chapterUrl: String): String {
-        val s = chapterUrl.trim().removePrefix("fya:").trim()
-        val i = s.lastIndexOf('-')
-        return if (i >= 0) s.substring(i + 1) else s
+    private val fallbackDeviceId: String by lazy {
+        "74" + java.util.concurrent.ThreadLocalRandom.current().nextLong(1000000000000000L, 9999999999999999L)
+    }
+    private val fallbackIid: String by lazy {
+        "74" + java.util.concurrent.ThreadLocalRandom.current().nextLong(1000000000000000L, 9999999999999999L)
     }
 
-    private fun get(url: String, ua: String = UA): String {
+    /** 设备注册打通后调用，传入注册得到的 device_id / iid 即可让 playinfo 带上真实设备身份。 */
+    fun configureDevice(deviceId: String?, iid: String? = null) {
+        if (!deviceId.isNullOrBlank()) customDeviceId = deviceId.trim()
+        if (!iid.isNullOrBlank()) customIid = iid.trim()
+    }
+
+    private fun effectiveDeviceId(): String = customDeviceId ?: fallbackDeviceId
+    private fun effectiveIid(): String = customIid ?: fallbackIid
+
+    // ---------- 基础工具 ----------
+
+    /** kind="r" 真人（id=abookId，novelId=小说 id）；kind="t" TTS（id=novelId，toneId=TTS 音色 id）。 */
+    private data class AudioRef(val kind: String, val id: String, val novelId: String, val toneId: String)
+
+    private data class ChapterRef(val toneId: String, val bookId: String, val itemId: String)
+
+    private fun parseBookRef(bookUrl: String): AudioRef {
+        val s = bookUrl.trim().removePrefix("fya:").trim().trim('/')
+        val p = s.split(":")
+        if (p.size >= 3) {
+            return when (p[0]) {
+                "t" -> AudioRef("t", p[2], p[2], p[1])
+                else -> AudioRef("r", p[1], p[2], "0")
+            }
+        }
+        val abook = p[0].trim()
+        return AudioRef("r", abook, abook, "0")
+    }
+
+    private fun parseChapterRef(chapterUrl: String): ChapterRef {
+        val s = chapterUrl.trim().removePrefix("fya:").trim()
+        if (s.startsWith("c:")) {
+            val p = s.split(":")
+            if (p.size >= 4) return ChapterRef(p[1], p[2], p.last())
+        }
+        val i = s.lastIndexOf('-')
+        val bookId = if (i >= 0) s.substring(0, i) else s
+        val itemId = if (i >= 0) s.substring(i + 1) else s
+        return ChapterRef(toneId = "0", bookId = bookId, itemId = itemId)
+    }
+
+    private fun get(url: String, ua: String = UA, referer: String = "$HOST/"): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 25000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", ua)
-            setRequestProperty("Referer", "$HOST/")
+            setRequestProperty("Referer", referer)
             setRequestProperty("Accept", "application/json,text/html,*/*")
         }
         try {
@@ -268,7 +323,7 @@ object FanqieAudioProvider : SourceProvider {
 
     // ---------- 接口结果解析 ----------
 
-    /** toneinfo 响应 → 该 box 里 book_type=="1" 且 first_chapter_item_id 非空的 book_info。 */
+    /** toneinfo 响应 → book_type=="1" 的音频书 book_info（真人听书目录用）。 */
     private fun pickAudioBookInfo(root: JSONObject): JSONObject? {
         val infos = root.optJSONObject("data")?.optJSONArray("book_infos") ?: return null
         var fallback: JSONObject? = null
@@ -282,9 +337,24 @@ object FanqieAudioProvider : SourceProvider {
         return fallback
     }
 
+    /** TTS 小说只有 book_type=="0" 的小说本体 book_info，优先匹配 novelId，否则取第一个非空。 */
+    private fun pickNovelBookInfo(root: JSONObject, novelId: String): JSONObject? {
+        val infos = root.optJSONObject("data")?.optJSONArray("book_infos") ?: return null
+        var fallback: JSONObject? = null
+        for (i in 0 until infos.length()) {
+            val b = infos.optJSONObject(i) ?: continue
+            if (fallback == null) fallback = b
+            if (b.optString("book_id") == novelId) return b
+        }
+        return fallback
+    }
+
     private fun toneinfoUrl(bookId: String): String =
         "$API5/reading/bookapi/audio/toneinfo/?aid=1967&app_name=novelapp&device_platform=android" +
             "&version_code=61532&book_id=${URLEncoder.encode(bookId, "UTF-8")}"
+
+    private fun cleanAudioTitle(raw: String): String =
+        raw.trim().removePrefix("主播：").removePrefix("主播:").trim()
 
     // ---------- Provider 实现 ----------
 
@@ -295,15 +365,15 @@ object FanqieAudioProvider : SourceProvider {
             name = obj.optString("bookSourceName"),
             url = obj.optString("bookSourceUrl"),
             hasSearch = true,
-            hasExplore = obj.optString("exploreUrl", "").isNotBlank(),
+            hasExplore = true,
         )
     } catch (e: Exception) {
         ParseResult(ok = false, error = e.message ?: "解析失败")
     }
 
     /**
-     * 听书搜索：没有原生音频搜索接口 → 用番茄小说搜索拿小说 book_id →
-     * 逐本 toneinfo(小说 book_id) 取其 audio_tones[].abook_id（音频书 id）。
+     * 听书搜索：先走番茄小说搜索拿小说 book_id → toneinfo 取音色。
+     * audio_tones 有真人音色就逐个列出（kind 标注主播名）；为空时回退到 tts_tones（label「AI·xxx」）。
      */
     override fun search(sourceJson: String, key: String, page: Int): Result<List<SearchBook>> = runCatching {
         val enc = URLEncoder.encode(key, "UTF-8")
@@ -316,21 +386,61 @@ object FanqieAudioProvider : SourceProvider {
             val o = arr.optJSONObject(i) ?: continue
             val novelId = o.optString("book_id").ifBlank { continue }
             val ti = runCatching { JSONObject(get(toneinfoUrl(novelId))) }.getOrNull() ?: continue
-            val tones = ti.optJSONObject("data")?.optJSONArray("audio_tones") ?: continue
-            val bookInfo = pickAudioBookInfo(ti)
-            for (j in 0 until tones.length()) {
-                val t = tones.optJSONObject(j) ?: continue
+            val d = ti.optJSONObject("data") ?: continue
+            val novelInfo = pickNovelBookInfo(ti, novelId)
+            val name = novelInfo?.optString("book_name")?.ifBlank { null } ?: o.optString("book_name")
+            val author = novelInfo?.optString("author").orEmpty().ifBlank { o.optString("author") }
+            val category = o.optString("category").ifBlank { novelInfo?.optString("category").orEmpty() }
+            val wordCount = novelInfo?.optString("serial_count").orEmpty()
+            val lastChapter = novelInfo?.optString("last_chapter_title").orEmpty()
+            val intro = novelInfo?.optString("abstract").orEmpty().ifBlank { o.optString("book_abstract") }
+            val cover = novelInfo?.optString("thumb_url").orEmpty()
+                .ifBlank { novelInfo?.optString("thumb_uri").orEmpty() }
+                .ifBlank { o.optString("thumb_url") }
+
+            val audioTones = d.optJSONArray("audio_tones") ?: JSONArray()
+            val realList = ArrayList<SearchBook>()
+            for (j in 0 until audioTones.length()) {
+                val t = audioTones.optJSONObject(j) ?: continue
                 val abookId = t.optString("abook_id").ifBlank { continue }
+                if (abookId == "0") continue
+                val speaker = cleanAudioTitle(t.optString("title"))
+                realList.add(
+                    SearchBook(
+                        name = name,
+                        author = author,
+                        kind = if (speaker.isNotBlank()) "真人·$speaker" else category.ifBlank { "真人" },
+                        wordCount = wordCount,
+                        lastChapter = lastChapter,
+                        intro = intro,
+                        coverUrl = cover,
+                        bookUrl = "fya:r:$abookId:$novelId",
+                        sourceName = displayName,
+                        sourceUrl = HOST,
+                    ),
+                )
+            }
+            if (realList.isNotEmpty()) {
+                out.addAll(realList)
+                continue
+            }
+            val ttsTones = d.optJSONArray("tts_tones") ?: continue
+            for (j in 0 until ttsTones.length()) {
+                val t = ttsTones.optJSONObject(j) ?: continue
+                val tid = t.optString("id").trim()
+                if (tid.isBlank() || tid == "0") continue
+                val rawTitle = t.optString("title").ifBlank { t.optString("description") }.ifBlank { "AI音色$tid" }
+                val label = if (rawTitle.startsWith("AI")) rawTitle else "AI·$rawTitle"
                 out.add(
                     SearchBook(
-                        name = bookInfo?.optString("book_name")?.ifBlank { null } ?: o.optString("book_name"),
-                        author = bookInfo?.optString("author").orEmpty().ifBlank { o.optString("author") },
-                        kind = o.optString("category"),
-                        wordCount = bookInfo?.optString("serial_count").orEmpty(),
-                        lastChapter = bookInfo?.optString("last_chapter_title").orEmpty(),
-                        intro = bookInfo?.optString("abstract").orEmpty().ifBlank { o.optString("book_abstract") },
-                        coverUrl = bookInfo?.optString("thumb_url").orEmpty().ifBlank { o.optString("thumb_url") },
-                        bookUrl = "fya:$abookId",
+                        name = name,
+                        author = author,
+                        kind = if (category.isNotBlank()) "$category · $label" else label,
+                        wordCount = wordCount,
+                        lastChapter = lastChapter,
+                        intro = intro,
+                        coverUrl = cover,
+                        bookUrl = "fya:t:$tid:$novelId",
                         sourceName = displayName,
                         sourceUrl = HOST,
                     ),
@@ -341,78 +451,332 @@ object FanqieAudioProvider : SourceProvider {
     }
 
     override fun explore(sourceJson: String, kindUrl: String, page: Int): Result<List<SearchBook>> =
-        Result.success(emptyList())
+        runCatching { runBlocking { recommendBooksImpl(kindUrl.trim().ifBlank { null }, 30) } }
 
-    override fun detail(sourceJson: String, bookUrl: String): Result<BookDetail> = runCatching {
-        val id = audioBookIdOf(bookUrl)
-        val root = JSONObject(get(toneinfoUrl(id)))
-        val b = pickAudioBookInfo(root) ?: throw RuntimeException("详情为空")
-        val name = b.optString("book_name")
-        if (name.isBlank()) throw RuntimeException("详情为空")
-        BookDetail(
-            name = name,
-            author = b.optString("author"),
-            kind = b.optString("genre"),
-            wordCount = b.optString("serial_count"),
-            lastChapter = b.optString("last_chapter_title"),
-            intro = b.optString("abstract"),
-            coverUrl = b.optString("thumb_url").ifBlank { b.optString("thumb_uri") },
-            tocUrl = "fya:$id",
-        )
-    }
+    /**
+     * 听书封面推荐流（供首页「听书」Tab 直接拉卡片流）。
+     * 每条都带封面、标题、作者和可继续 detail/toc 的 `bookUrl`（`fya:r:...` 或 `fya:t:...`），
+     * 且只挑选经 toneinfo 确认含 `audio_tones` 或 `tts_tones` 的书。
+     * category 传 null 表示默认推荐流；传分类名（如「玄幻」「悬疑」）则按分类搜书并筛有声版本。
+     */
+    suspend fun recommendBooks(category: String? = null, limit: Int = 30): List<SearchBook> =
+        withContext(Dispatchers.IO) { recommendBooksImpl(category, limit) }
 
-    override fun toc(sourceJson: String, tocUrl: String): Result<List<SourceChapter>> = runCatching {
-        val id = audioBookIdOf(tocUrl)
-        val root = JSONObject(get("$HOST/api/reader/directory/detail?bookId=$id"))
-        val d = root.optJSONObject("data") ?: throw RuntimeException("目录为空")
-        val vols = d.optJSONArray("chapterListWithVolume") ?: JSONArray()
-        val out = ArrayList<SourceChapter>()
-        for (vi in 0 until vols.length()) {
-            val vol = vols.optJSONArray(vi) ?: continue
-            for (ci in 0 until vol.length()) {
-                val o = vol.optJSONObject(ci) ?: continue
-                val itemId = o.optString("itemId")
-                out.add(
-                    SourceChapter(
-                        title = o.optString("title"),
-                        url = "fya:$id-$itemId",
-                        isVip = o.optBoolean("isChapterLock", false) || o.optInt("needPay", 0) != 0,
-                    ),
-                )
+    private suspend fun recommendBooksImpl(category: String?, limit: Int): List<SearchBook> = coroutineScope {
+        val target = limit.coerceIn(1, 60)
+        val cat = category?.trim().orEmpty()
+        val candidates = LinkedHashMap<String, JSONObject>()
+        val topList = ArrayList<JSONObject>()
+
+        // 榜单兜底：默认走推荐榜 + 热榜；分类时只取分类匹配项
+        val useDefault = cat.isEmpty() || cat == "精选"
+        val topUrls = if (useDefault) {
+            listOf("$HOST/api/rank/recommend/list?type=2&limit=30&offset=0")
+        } else {
+            emptyList()
+        }
+        for (u in topUrls) {
+            val root = runCatching { JSONObject(get(u)) }.getOrNull() ?: continue
+            val arr = root.optJSONObject("data")?.optJSONArray("list") ?: continue
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("book_id").ifBlank { o.optString("bookId") }
+                if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
+            }
+        }
+
+        runCatching {
+            JSONObject(get("$HOST/api/author/misc/top_book_list/v1/?limit=50&offset=0"))
+                .optJSONArray("book_list")
+        }.getOrNull()?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                topList.add(o)
+            }
+        }
+
+        if (!useDefault) {
+            for (pageIdx in 0 until 2) {
+                runCatching {
+                    val enc = URLEncoder.encode(cat, "UTF-8")
+                    val u = "$HOST/api/author/search/search_book/v1?filter=127,127,127,127&page_count=20" +
+                        "&page_index=$pageIdx&query_word=$enc"
+                    val arr = JSONObject(postJson(u)).optJSONObject("data")?.optJSONArray("search_book_data_list")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val id = o.optString("book_id")
+                            if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
+                        }
+                    }
+                }
+            }
+            for (o in topList) {
+                val c = o.optString("category")
+                if (c.contains(cat)) {
+                    val id = o.optString("book_id")
+                    if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
+                }
+            }
+        } else {
+            for (o in topList) {
+                val id = o.optString("book_id")
+                if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
+            }
+        }
+
+        val out = ArrayList<SearchBook>()
+        val maxCheck = (target * 3).coerceAtMost(60)
+        val ordered = candidates.entries.toList().take(maxCheck)
+        val chunkSize = 4
+        for (chunk in ordered.chunked(chunkSize)) {
+            if (out.size >= target) break
+            val results = chunk.map { (novelId, o) ->
+                async(Dispatchers.IO) {
+                    withTimeoutOrNull(12000) { runCatching { buildAudioBook(novelId, o) }.getOrNull() }
+                }
+            }.awaitAll()
+            for (item in results) {
+                if (item != null && out.size < target) out.add(item)
             }
         }
         out
     }
 
+    private fun buildAudioBook(novelId: String, o: JSONObject): SearchBook? {
+        val ti = runCatching { JSONObject(get(toneinfoUrl(novelId))) }.getOrNull() ?: return null
+        val d = ti.optJSONObject("data") ?: return null
+        val novelInfo = pickNovelBookInfo(ti, novelId)
+        val name = novelInfo?.optString("book_name")?.ifBlank { null }
+            ?: o.optString("book_name").ifBlank { o.optString("bookName") }.ifBlank { o.optString("name") }
+        if (name.isBlank()) return null
+        val author = novelInfo?.optString("author").orEmpty()
+            .ifBlank { o.optString("author") }
+        val categoryName = o.optString("category").ifBlank { novelInfo?.optString("category").orEmpty() }
+        val cover = novelInfo?.optString("thumb_url").orEmpty()
+            .ifBlank { novelInfo?.optString("audio_thumb_uri").orEmpty() }
+            .ifBlank { novelInfo?.optString("thumb_uri").orEmpty() }
+            .ifBlank { o.optString("thumb_url") }
+            .ifBlank { o.optString("thumbUri") }
+        val wordCount = novelInfo?.optString("serial_count").orEmpty()
+        val lastChapter = novelInfo?.optString("last_chapter_title").orEmpty()
+        val intro = novelInfo?.optString("abstract").orEmpty()
+            .ifBlank { novelInfo?.optString("book_abstract").orEmpty() }
+            .ifBlank { o.optString("abstract") }
+
+        val audioTones = d.optJSONArray("audio_tones") ?: JSONArray()
+        for (j in 0 until audioTones.length()) {
+            val t = audioTones.optJSONObject(j) ?: continue
+            val abookId = t.optString("abook_id")
+            if (abookId.isBlank() || abookId == "0") continue
+            val speaker = cleanAudioTitle(t.optString("title"))
+            return SearchBook(
+                name = name,
+                author = author,
+                kind = if (speaker.isNotBlank()) "真人·$speaker" else categoryName,
+                wordCount = wordCount,
+                lastChapter = lastChapter,
+                intro = intro,
+                coverUrl = cover,
+                bookUrl = "fya:r:$abookId:$novelId",
+                sourceName = displayName,
+                sourceUrl = HOST,
+            )
+        }
+        val ttsTones = d.optJSONArray("tts_tones") ?: return null
+        val t = ttsTones.optJSONObject(0) ?: return null
+        val tid = t.optString("id").trim()
+        if (tid.isBlank() || tid == "0") return null
+        val rawTitle = t.optString("title").ifBlank { "多角色朗读" }
+        val label = if (rawTitle.startsWith("AI")) rawTitle else "AI·$rawTitle"
+        return SearchBook(
+            name = name,
+            author = author,
+            kind = label,
+            wordCount = wordCount,
+            lastChapter = lastChapter,
+            intro = intro,
+            coverUrl = cover,
+            bookUrl = "fya:t:$tid:$novelId",
+            sourceName = displayName,
+            sourceUrl = HOST,
+        )
+    }
+
+    override fun detail(sourceJson: String, bookUrl: String): Result<BookDetail> = runCatching {
+        val ref = parseBookRef(bookUrl)
+        val queryId = if (ref.kind == "t") ref.novelId else ref.id
+        val root = runCatching { JSONObject(get(toneinfoUrl(queryId))) }.getOrNull()
+        val b = (root?.let { pickAudioBookInfo(it) ?: pickNovelBookInfo(it, queryId) })
+        var name = b?.optString("book_name").orEmpty()
+        var author = b?.optString("author").orEmpty()
+        var kind = b?.optString("category").orEmpty().ifBlank { b?.optString("genre").orEmpty() }
+        var wordCount = b?.optString("serial_count").orEmpty()
+        var lastChapter = b?.optString("last_chapter_title").orEmpty()
+        var intro = b?.optString("abstract").orEmpty()
+        var cover = b?.optString("thumb_url").orEmpty().ifBlank { b?.optString("thumb_uri").orEmpty() }
+
+        if (name.isBlank()) {
+            val alt = runCatching {
+                JSONObject(get("$HOST/api/book/info?bookId=$queryId")).optJSONObject("data")
+            }.getOrNull()
+            if (alt != null) {
+                name = alt.optString("bookName").ifBlank { alt.optString("book_name") }.ifBlank { alt.optString("name") }
+                author = author.ifBlank { alt.optString("authorName") }
+                intro = intro.ifBlank { alt.optString("abstract") }.ifBlank { alt.optString("description") }
+                cover = cover.ifBlank { alt.optString("thumbUri") }
+                kind = kind.ifBlank { alt.optString("category") }
+                wordCount = wordCount.ifBlank { alt.optString("wordNumber") }
+            }
+        }
+        if (name.isBlank()) throw RuntimeException("详情为空（bookId=$queryId）")
+        BookDetail(
+            name = name,
+            author = author,
+            kind = kind,
+            wordCount = wordCount,
+            lastChapter = lastChapter,
+            intro = intro,
+            coverUrl = cover,
+            tocUrl = bookUrl,
+        )
+    }
+
+    override fun toc(sourceJson: String, tocUrl: String): Result<List<SourceChapter>> = runCatching {
+        val ref = parseBookRef(tocUrl)
+        val ids = linkedSetOf(ref.id)
+        if (ref.novelId.isNotBlank() && ref.novelId != ref.id) ids.add(ref.novelId)
+        var lastErr = ""
+        for (id in ids) {
+            val root = runCatching { JSONObject(get("$HOST/api/reader/directory/detail?bookId=$id")) }.getOrElse {
+                lastErr = it.message.orEmpty()
+                continue
+            }
+            val d = root.optJSONObject("data")
+            val vols = d?.optJSONArray("chapterListWithVolume") ?: continue
+            val out = ArrayList<SourceChapter>()
+            for (vi in 0 until vols.length()) {
+                val vol = vols.optJSONArray(vi) ?: continue
+                for (ci in 0 until vol.length()) {
+                    val o = vol.optJSONObject(ci) ?: continue
+                    val itemId = o.optString("itemId")
+                    if (itemId.isBlank()) continue
+                    out.add(
+                        SourceChapter(
+                            title = o.optString("title"),
+                            url = "fya:c:${ref.toneId}:$id:$itemId",
+                            isVip = o.optBoolean("isChapterLock", false) || o.optInt("needPay", 0) != 0,
+                        ),
+                    )
+                }
+            }
+            if (out.isNotEmpty()) return@runCatching out
+            lastErr = "目录为空（bookId=$id）"
+        }
+        throw RuntimeException(lastErr.ifBlank { "目录为空（bookId=${ref.id}）" })
+    }
+
     /**
-     * 取一章的音频地址：playinfo → 下载加密 m4a → CENC-CTR 解密 → 写到 cacheDir → 返回 file:// URL。
-     * 已解密的文件存在直接复用（同一章不重复下载）。
+     * 取一章音频：playinfo（带完整 App 参数 + deviceId/iid）→ 若有 spade_a/CENC 则本地 AES-CTR 解密，
+     * 明文流直接落盘，统一返回 `file://` 供 MediaPlayer 播放。
+     * playinfo 在网关层返回 HTTP 200 + 0 字节空包时给出明确错误说明（不再抛 JSON End of input）。
      */
     override fun content(sourceJson: String, chapterUrl: String): Result<ChapterContent> = runCatching {
-        val itemId = itemIdOf(chapterUrl)
-        if (itemId.isBlank()) throw RuntimeException("没有章节 id")
+        val ref = parseChapterRef(chapterUrl)
+        if (ref.itemId.isBlank()) throw RuntimeException("没有章节 id")
         val dir = audioCacheDir ?: throw RuntimeException("音频缓存目录未初始化")
-        val outFile = File(dir, "fy_audio_$itemId.m4a")
-        if (outFile.isFile && outFile.length() > 0) {
-            return@runCatching ChapterContent(title = "", text = outFile.toURI().toString(), images = emptyList(), nextUrl = "")
+        val baseName = "fy_audio_${ref.toneId}_${ref.itemId}"
+        for (ext in listOf("m4a", "mp3")) {
+            val cached = File(dir, "$baseName.$ext")
+            if (cached.isFile && cached.length() > 0) {
+                return@runCatching ChapterContent(title = "", text = cached.toURI().toString(), images = emptyList(), nextUrl = "")
+            }
         }
-        val playUrl = "$READING/reading/reader/audio/playinfo/?tone_id=0&item_ids=$itemId&aid=1967"
-        val root = JSONObject(get(playUrl))
-        val d = root.optJSONArray("data")?.optJSONObject(0) ?: throw RuntimeException("playinfo 空")
-        val url0 = d.optString("main_url")
-        if (url0.isBlank()) throw RuntimeException("没有音频地址")
-        val vm = d.optString("video_model")
-        val v1 = if (vm.isNotBlank()) {
-            runCatching {
-                JSONObject(vm).optJSONObject("video_list")?.optJSONObject("video_1")
-            }.getOrNull()
-        } else null
-        val spade = v1?.optString("spade_a").orEmpty().ifBlank { d.optString("encryption_key") }
-        val enc = v1?.optString("encrypt", "false") == "true" || d.optBoolean("is_encrypt", false)
-        val raw = downloadBytes(url0)
-        val plain = if (enc && spade.isNotBlank()) decryptM4a(raw, spadeKey(spade)) else raw
+        val legacyFile = File(dir, "fy_audio_${ref.itemId}.m4a")
+        if (ref.toneId == "0" && legacyFile.isFile && legacyFile.length() > 0) {
+            return@runCatching ChapterContent(title = "", text = legacyFile.toURI().toString(), images = emptyList(), nextUrl = "")
+        }
+
+        val did = URLEncoder.encode(effectiveDeviceId(), "UTF-8")
+        val iid = URLEncoder.encode(effectiveIid(), "UTF-8")
+        val encBook = URLEncoder.encode(ref.bookId, "UTF-8")
+        val encItem = URLEncoder.encode(ref.itemId, "UTF-8")
+        val common = "aid=1967&app_name=novelapp&device_platform=android&version_code=65132" +
+            "&version_name=6.5.1.32&channel=xiaomi_1967_64" +
+            "&book_id=$encBook&item_ids=$encItem&device_id=$did&iid=$iid"
+
+        val candidates = listOf(
+            "$READING/reading/reader/audio/playinfo/?tone_id=${ref.toneId}&$common" to UA_APP,
+            "$API5/reading/reader/audio/playinfo/?tone_id=${ref.toneId}&$common" to UA_APP,
+            "$READING/reading/reader/audio/playinfo/?tone_id=0&item_ids=$encItem&aid=1967&book_id=$encBook" to UA_APP,
+        )
+
+        data class Track(val url: String, val spade: String)
+        var track: Track? = null
+        for ((u, ua) in candidates) {
+            val body = runCatching { get(u, ua) }.getOrDefault("")
+            if (body.isBlank()) continue
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            val data = root.opt("data")
+            val first = when (data) {
+                is JSONArray -> (0 until data.length()).firstNotNullOfOrNull { data.optJSONObject(it) }
+                is JSONObject -> data.optJSONObject("0") ?: run {
+                    val keys = data.keys()
+                    var found: JSONObject? = null
+                    while (keys.hasNext() && found == null) {
+                        found = data.optJSONObject(keys.next())
+                    }
+                    found ?: if (data.has("main_url") || data.has("play_url")) data else null
+                }
+                else -> null
+            } ?: continue
+
+            val vmObj = first.optJSONObject("video_model")
+                ?: first.optString("video_model").let { s -> if (s.isNotBlank()) runCatching { JSONObject(s) }.getOrNull() else null }
+            val vl = vmObj?.opt("video_list")
+            val v1 = when (vl) {
+                is JSONObject -> vl.optJSONObject("video_1") ?: run {
+                    val ks = vl.keys()
+                    var f: JSONObject? = null
+                    while (ks.hasNext() && f == null) f = vl.optJSONObject(ks.next())
+                    f
+                }
+                is JSONArray -> (0 until vl.length()).firstNotNullOfOrNull { vl.optJSONObject(it) }
+                else -> null
+            }
+            val encInfo = v1?.optJSONObject("encrypt_info")
+                ?: v1?.optString("encrypt_info")?.let { s -> if (s.startsWith("{")) runCatching { JSONObject(s) }.getOrNull() else null }
+                ?: first.optJSONObject("encrypt_info")
+            val u0 = first.optString("main_url").ifBlank { v1?.optString("main_url").orEmpty() }
+                .ifBlank { first.optString("play_url") }
+            val spade = v1?.optString("spade_a").orEmpty().ifBlank { first.optString("spade_a") }
+                .ifBlank { encInfo?.optString("spade_a").orEmpty() }
+                .ifBlank { first.optString("encryption_key") }
+            if (u0.isNotBlank() && u0.startsWith("http")) {
+                track = Track(u0, spade)
+                break
+            }
+        }
+        val chosen = track ?: throw RuntimeException(
+            "番茄音频接口暂返回空包（playinfo HTTP 200 但 0 字节，需设备注册/签名鉴权；toneId=${ref.toneId} itemId=${ref.itemId}）",
+        )
+        val raw = downloadBytes(chosen.url)
+        val plain = if (chosen.spade.isNotBlank()) {
+            runCatching { decryptM4a(raw, spadeKey(chosen.spade)) }.getOrDefault(raw)
+        } else {
+            raw
+        }
+        // 明文流按实际字节特征/URL 决定扩展名，避免 mp3 被误存成 .m4a
+        val isMp3 = plain.size > 3 && (String(plain, 0, 3, Charsets.US_ASCII) == "ID3" ||
+            (plain[0] == 0xFF.toByte() && (plain[1].toInt() and 0xE0) == 0xE0))
+        val ext = when {
+            isMp3 -> "mp3"
+            chosen.url.substringBefore('?').endsWith(".mp3", ignoreCase = true) -> "mp3"
+            else -> "m4a"
+        }
+        val outFile = File(dir, "$baseName.$ext")
         dir.mkdirs()
-        val tmp = File(dir, "fy_audio_$itemId.m4a.tmp")
+        val tmp = File(dir, "$baseName.$ext.tmp")
         tmp.writeBytes(plain)
         if (!tmp.renameTo(outFile)) { outFile.writeBytes(plain); tmp.delete() }
         ChapterContent(title = "", text = outFile.toURI().toString(), images = emptyList(), nextUrl = "")
@@ -423,7 +787,8 @@ object FanqieAudioProvider : SourceProvider {
             connectTimeout = 15000
             readTimeout = 60000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", UA)
+            setRequestProperty("User-Agent", UA_APP)
+            setRequestProperty("Referer", "$HOST/")
         }
         try {
             val code = conn.responseCode

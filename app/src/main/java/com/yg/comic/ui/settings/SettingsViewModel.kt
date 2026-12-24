@@ -72,7 +72,8 @@ class SettingsViewModel(
                     val info = SourcePluginManager.detect()
                     val count = try {
                         repo.bookSources.first().count {
-                            com.yg.comic.data.isBundleManagedSubscription(it.subscribeUrl)
+                            com.yg.comic.data.isBundleManagedSubscription(it.subscribeUrl) &&
+                                it.subscribeUrl != "builtin://community"
                         }
                     } catch (e: Exception) {
                         0

@@ -43,4 +43,17 @@ class InternalSourcesTest {
         assertFalse(existing[0].enabled)
         assertTrue(plan.updates.all { it.id == 12L && !it.enabled })
     }
+
+    @Test fun pluginUninstallCleanupKeepsCommunityAndUserSources() {
+        fun row(url: String, sub: String, id: Long) =
+            BookSourceEntity(id = id, name = url, url = url, json = "{}", enabled = true,
+                createdAt = 0, originType = "legado", subscribeUrl = sub)
+        val rows = listOf(
+            row("https://plugin.example", "builtin://premium", 1),
+            row("https://mihon.example", "mihon://builtin", 2),
+            row("https://community.example", "builtin://community", 3),
+            row("https://user.example", "https://user.example", 4),
+        )
+        assertEquals(listOf(1L, 2L), bundleManagedSourceIds(rows))
+    }
 }
