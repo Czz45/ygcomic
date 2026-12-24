@@ -119,7 +119,8 @@ object LyricParser {
                     val ws = wm.groupValues[1].toLongOrNull() ?: 0L
                     val wd = wm.groupValues[2].toLongOrNull() ?: 0L
                     val wt = wm.groupValues[4]
-                    if (wt.isNotEmpty()) words.add(LyricWord(ws, wd, wt))
+                    // 370 修复：网易 YRC 的 wStart 是相对该行 begin 的偏移（KRC 分支早就 begin+ws 了）。
+                    if (wt.isNotEmpty()) words.add(LyricWord(begin + ws, wd, wt))
                 }
                 pos = wm.range.last + 1
             }
@@ -280,6 +281,18 @@ object LyricParser {
             1 -> (parts[0].toDoubleOrNull() ?: return null).times(1000).toLong()
             else -> null
         }
+    }
+
+    /**
+     * 370：把「最后一句结束时间」补到歌曲总时长（缺失/兜底时 endMs 只有 +4s，太短会让最后一句提前结束）。
+     * 只影响最后一行；durationMs <= 0 时不动。
+     */
+    fun fixLastLineEnd(lines: List<LyricLine>, durationMs: Long): List<LyricLine> {
+        if (lines.isEmpty() || durationMs <= 0) return lines
+        val last = lines.last()
+        if (last.endMs >= durationMs) return lines
+        val fixed = last.copy(endMs = durationMs)
+        return if (lines.size == 1) listOf(fixed) else lines.dropLast(1) + fixed
     }
 
     // ---- 统一入口 ----

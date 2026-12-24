@@ -3,30 +3,38 @@ package com.yg.comic.music.lyrics
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Response
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
- * 369 歌词仓库：按优先级取歌词。
+ * 370 歌词仓库：按优先级取歌词。
  *
- *  本地同名 .lrc（SAF，同目录同曲名） → AMLL → 网易云 YRC（无逐词则 LRC） → 酷狗 KRC（失败则 lrc）
+ *  本地同名 .lrc（SAF，同目录优先 → 子目录递归） → 网络缓存 → AMLL → 网易云 YRC → 酷狗 KRC
  *
- * 内存 LRU + 磁盘缓存（filesDir/lyrics_cache/<hash>.json），同一首歌不重复联网。
- * 也负责封面缩略图（64×64 模糊位图）与主色板的一览缓存。
+ * **本地优先铁律（370）**：每次 load 先找本地 .lrc；本地命中直接返回，不看网络缓存、不发网络请求。
+ * 只有本地确实找不到，才读磁盘/内存里的网络缓存，再走 AMLL → 网易 → 酷狗。
+ *
+ * 内存 LRU + 磁盘缓存（filesDir/lyrics_cache/<hash>.json，只有网络来源才落盘）。
  */
 class LyricRepository(private val context: Context) {
 
@@ -46,7 +54,10 @@ class LyricRepository(private val context: Context) {
         val tried: List<String> = emptyList(),
     )
 
-    /** 取歌词。key 用 trackUri 的 hash。 */
+    /**
+     * 取歌词。key 用 trackUri 的 hash。
+     * 370：先把「本地 .lrc」当作第一优先；本地未命中才看网络缓存/走网络。
+     */
     suspend fun load(
         title: String,
         artist: String,
@@ -55,30 +66,36 @@ class LyricRepository(private val context: Context) {
         folderUri: String?,
     ): Result = withContext(Dispatchers.IO) {
         val key = trackUri.hashCode().toString()
-        synchronized(mem) { mem[key] }?.let { return@withContext Result(it, listOf("mem")) }
-
-        // 磁盘缓存
-        diskGet(key)?.let { d ->
-            synchronized(mem) { mem[key] = d }
-            return@withContext Result(d, listOf("disk"))
-        }
-
         val tried = ArrayList<String>()
 
-        // 1) 本地同目录同名 .lrc
-        runCatching { findLocalLrc(trackUri, folderUri) }.getOrNull()?.let { text ->
-            val lines = parseLocal(text)
+        // 0) 本地 .lrc 永远优先（不读网络缓存、不发网络请求）
+        val local = runCatching { findLocalLrc(trackUri, folderUri) }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            LocalLookupResult(null, "local_err:${e.javaClass.simpleName}")
+        }
+        local.text?.let { text ->
+            val lines = LyricParser.fixLastLineEnd(parseLocal(text), durationMs)
             if (lines.isNotEmpty()) {
-                val doc = LyricDocument(lines, LyricSourceKind.LOCAL_LRC)
-                save(key, doc)
+                val doc = LyricDocument(lines, LyricSourceKind.LOCAL_LRC, sourceTag = "local:${local.how}")
+                synchronized(mem) { mem[key] = doc }
                 return@withContext Result(doc, tried + "local")
             }
+            tried.add("local_empty")
+        } ?: tried.add(local.how)
+
+        // 1) 网络缓存（只对网络来源生效；本地命中不走到这）
+        synchronized(mem) { mem[key] }?.let { d ->
+            if (d.source == LyricSourceKind.LOCAL_LRC) return@withContext Result(d, tried + "mem")
+            return@withContext Result(d, tried + "mem")
         }
-        tried.add("local")
+        diskGet(key)?.let { d ->
+            synchronized(mem) { mem[key] = d }
+            return@withContext Result(d, tried + "disk")
+        }
 
         // 2) AMLL
-        runCatching { fetchAmll(title, artist) }.getOrNull()?.let { ttml ->
-            val lines = LyricParser.parseTtml(ttml)
+        runCatching { fetchAmll(title, artist, durationMs) }.getOrNull()?.let { ttml ->
+            val lines = LyricParser.fixLastLineEnd(LyricParser.parseTtml(ttml), durationMs)
             if (lines.isNotEmpty()) {
                 val doc = LyricDocument(lines, LyricSourceKind.AMLL)
                 save(key, doc)
@@ -88,14 +105,14 @@ class LyricRepository(private val context: Context) {
         tried.add("amll")
 
         // 3) 网易
-        runCatching { fetchNetease(title, artist) }.getOrNull()?.let { (yrc, lrc) ->
-            val yLines = if (yrc.isNullOrBlank()) emptyList() else LyricParser.parseYrc(yrc)
+        runCatching { fetchNetease(title, artist, durationMs) }.getOrNull()?.let { (yrc, lrc) ->
+            val yLines = if (yrc.isNullOrBlank()) emptyList() else LyricParser.fixLastLineEnd(LyricParser.parseYrc(yrc), durationMs)
             if (yLines.isNotEmpty()) {
                 val doc = LyricDocument(yLines, LyricSourceKind.NETEASE_YRC)
                 save(key, doc)
                 return@withContext Result(doc, tried + "netease_yrc")
             }
-            val lLines = if (lrc.isNullOrBlank()) emptyList() else LyricParser.parseLrc(lrc)
+            val lLines = if (lrc.isNullOrBlank()) emptyList() else LyricParser.fixLastLineEnd(LyricParser.parseLrc(lrc), durationMs)
             if (lLines.isNotEmpty()) {
                 val doc = LyricDocument(lLines, LyricSourceKind.NETEASE_LRC)
                 save(key, doc)
@@ -107,7 +124,7 @@ class LyricRepository(private val context: Context) {
         // 4) 酷狗 KRC，失败走 lrc
         runCatching { fetchKugou(title, artist, durationMs) }.getOrNull()?.let { (krcPlain, lrcText) ->
             if (!krcPlain.isNullOrBlank()) {
-                val kLines = LyricParser.parseKrc(krcPlain)
+                val kLines = LyricParser.fixLastLineEnd(LyricParser.parseKrc(krcPlain), durationMs)
                 if (kLines.isNotEmpty()) {
                     val doc = LyricDocument(kLines, LyricSourceKind.KUGOU_KRC)
                     save(key, doc)
@@ -115,7 +132,7 @@ class LyricRepository(private val context: Context) {
                 }
             }
             if (!lrcText.isNullOrBlank()) {
-                val lLines = LyricParser.parseLrc(lrcText)
+                val lLines = LyricParser.fixLastLineEnd(LyricParser.parseLrc(lrcText), durationMs)
                 if (lLines.isNotEmpty()) {
                     val doc = LyricDocument(lLines, LyricSourceKind.KUGOU_LRC)
                     save(key, doc)
@@ -136,51 +153,190 @@ class LyricRepository(private val context: Context) {
 
     // ---------- 本地 .lrc ----------
 
-    private fun findLocalLrc(trackUri: String, folderUri: String?): String? {
+    data class LocalLookupResult(val text: String?, val how: String)
+
+    /**
+     * 本地 .lrc 查找（370 重写）。
+     *
+     * 1. 先推「歌曲同目录」：document uri → 父目录（DocumentsContract.buildChildDocumentsUriUsingTree）
+     *    在它 listFiles 里按 [LyricMatch.localLrcMatchLevel] 匹配（2 精确同名 → 1 宽松）。
+     * 2. 再在 folderUri（scan 时记的是 treeUri 字符串）里 BFS 递归找（限深 4，限查 2000 条目），
+     *    优先同层精确同名，最后任一目录里匹配。
+     * 3. 读到的字节用 [LyricMatch.decodeLocalLrc]（UTF-8 / UTF-16 BOM / GBK）。
+     */
+    private fun findLocalLrc(trackUri: String, folderUri: String?): LocalLookupResult {
         val u = Uri.parse(trackUri)
-        val name = u.lastPathSegment ?: return null
-        val base = name.substringBeforeLast('.', name)
-        val dirUri = folderUri?.let { Uri.parse(it) }
-        // 同目录 DocumentFile 找 .lrc
-        if (dirUri != null) {
-            val dir = DocumentFile.fromTreeUri(context, dirUri)
-            if (dir != null) {
-                val hit = dir.listFiles().firstOrNull { f ->
-                    f.isFile && (f.name ?: "").let { it.equals("$base.lrc", true) || it.equals("$base.LRC", true) }
+        val seg = u.lastPathSegment
+        val base = LyricMatch.localBaseName(seg)
+        if (base.isEmpty()) return LocalLookupResult(null, "local_nofile")
+
+        // (a) 同目录优先（document uri 的父目录）
+        val siblings = runCatching { listSiblingDocs(u) }.getOrNull() ?: emptyList()
+        val direct = pickBest(siblings, base)
+        if (direct != null) {
+            val text = readLrcText(direct)
+            if (text != null) return LocalLookupResult(text, "sibling")
+        }
+
+        // (b) treeUri 递归 BFS（有深度 / 条目保护）
+        val treeUri = folderUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (treeUri != null) {
+            val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+            if (root != null) {
+                val hit = bfsFindLrc(root, base)
+                if (hit != null) {
+                    val text = readLrcText(hit)
+                    if (text != null) return LocalLookupResult(text, "tree")
                 }
-                if (hit != null) return runCatching {
-                    context.contentResolver.openInputStream(hit.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                }.getOrNull()
             }
         }
-        return null
+        return LocalLookupResult(null, "local_notfound")
     }
 
-    // ---------- AMLL ----------
+    /** document uri → 兄弟目录 uri（看 document id 是不是 "tree/…/doc/…" 形式，取同一 tree 的父目录）。 */
+    private fun parentDirUri(trackUri: Uri): Uri? {
+        // DocumentFile 在 SAF 下：children 文档 id 形如 "primary:Music/sub/歌.mp3"
+        val docId = runCatching { DocumentsContract.getDocumentId(trackUri) }.getOrNull() ?: return null
+        val slash = docId.lastIndexOf('/')
+        if (slash <= 0) return null
+        val parentDocId = docId.substring(0, slash)
+        return runCatching {
+            DocumentsContract.buildDocumentUriUsingTree(trackUri, parentDocId)
+        }.getOrNull()
+    }
 
-    private fun getText(url: String, referer: String? = null): String? {
+    /** 把「父目录 document uri」转成 DocumentFile；DocumentFile.fromTreeUri 只认 tree uri，这里用 buildDocumentUriUsingTree 的副本尝试。 */
+    private fun listSiblingDocs(trackUri: Uri): List<DocumentFile> {
+        val parentUri = parentDirUri(trackUri) ?: return emptyList()
+        // SAF 的 children 需要 tree uri；从 trackUri 里取 tree 部分
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(trackUri) }.getOrNull()
+        return runCatching {
+            if (treeId != null) {
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(trackUri, parentUri.lastPathSegment!!)
+                val cur = context.contentResolver.query(childrenUri, null, null, null, null)
+                val out = ArrayList<DocumentFile>()
+                cur?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0)
+                        val nm = c.getString(1)
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(trackUri, id)
+                        // 只收 .lrc 候选（省内存 / 省 IO）
+                        if (nm != null && nm.endsWith(".lrc", ignoreCase = true)) {
+                            out.add(DocumentFile.fromSingleUri(context, uri) ?: continue)
+                        }
+                    }
+                }
+                out
+            } else emptyList()
+        }.getOrNull() ?: emptyList()
+    }
+
+    private fun pickBest(files: List<DocumentFile>, base: String): DocumentFile? {
+        var best: DocumentFile? = null
+        var bestLevel = 0
+        for (f in files) {
+            if (!f.isFile) continue
+            val lvl = LyricMatch.localLrcMatchLevel(base, f.name)
+            if (lvl > bestLevel) {
+                bestLevel = lvl
+                best = f
+                if (lvl == 2) break
+            }
+        }
+        return best
+    }
+
+    /** BFS 递归（限深 4，限查 2000 条目），找 .lrc。 */
+    private fun bfsFindLrc(root: DocumentFile, base: String): DocumentFile? {
+        var visited = 0
+        val queue = ArrayDeque<Pair<DocumentFile, Int>>()
+        queue.add(root to 0)
+        var fallback: DocumentFile? = null
+        while (queue.isNotEmpty()) {
+            val (dir, depth) = queue.removeFirst()
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (f in children) {
+                visited++
+                if (visited > 2000) return fallback
+                if (f.isDirectory) {
+                    if (depth + 1 < 4) queue.add(f to depth + 1)
+                } else if (f.isFile) {
+                    val lvl = LyricMatch.localLrcMatchLevel(base, f.name)
+                    if (lvl == 2) return f
+                    if (lvl == 1 && fallback == null) fallback = f
+                }
+            }
+        }
+        return fallback
+    }
+
+    private fun readLrcText(f: DocumentFile): String? {
+        val bytes = runCatching {
+            context.contentResolver.openInputStream(f.uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return null
+        val text = LyricMatch.decodeLocalLrc(bytes) ?: return null
+        return text.takeIf { it.isNotBlank() }
+    }
+
+    // ---------- 网络（可取消） ----------
+
+    private suspend fun getText(url: String, referer: String? = null): String? = suspendCancellableCoroutine { cont ->
         val rb = Request.Builder().url(url).get().header("User-Agent", UA)
         if (referer != null) rb.header("Referer", referer)
-        client.newCall(rb.build()).execute().use { r ->
-            if (!r.isSuccessful) return null
-            return r.body?.string()
-        }
+        val call = client.newCall(rb.build())
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) {
+                if (cont.isActive) cont.resume(null)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val text = runCatching {
+                    response.use { r -> if (r.isSuccessful) r.body?.string() else null }
+                }.getOrNull()
+                if (cont.isActive) cont.resume(text)
+            }
+        })
     }
 
-    private fun fetchAmll(title: String, artist: String): String? {
+    private suspend fun postJson(url: String, form: String, referer: String): String? = suspendCancellableCoroutine { cont ->
+        val body = form.toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val rb = Request.Builder().url(url).post(body)
+            .header("User-Agent", UA)
+            .header("Referer", referer)
+            .header("Cookie", "appver=2.0.2; os=pc;")
+        val call = client.newCall(rb.build())
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) {
+                if (cont.isActive) cont.resume(null)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val text = runCatching {
+                    response.use { r -> if (r.isSuccessful) r.body?.string() else null }
+                }.getOrNull()
+                if (cont.isActive) cont.resume(text)
+            }
+        })
+    }
+
+    private suspend fun fetchAmll(title: String, artist: String, durationMs: Long): String? {
         val q = if (artist.isBlank()) title else "$title $artist"
-        val url = "https://api.amll.dev/v1/lyrics/search?" + "q=" + java.net.URLEncoder.encode(q, "UTF-8")
+        val url = "https://api.amll.dev/v1/lyrics/search?q=" + java.net.URLEncoder.encode(q, "UTF-8")
         val body = getText(url) ?: return null
         val root = json.parseToJsonElement(body).jsonObject
         val items = (root["data"]?.jsonObject?.get("items") as? JsonArray) ?: return null
-        // 在候选里选最匹配标题的
         var bestId: String? = null
-        var bestScore = -1
+        var bestScore = Int.MIN_VALUE
         for (it in items) {
             val o = it.jsonObject
             val names = (o["musicNames"] as? JsonArray)?.mapNotNull { x -> (x as? JsonPrimitive)?.contentOrNull } ?: emptyList()
             val artists2 = (o["artistNames"] as? JsonArray)?.mapNotNull { x -> (x as? JsonPrimitive)?.contentOrNull } ?: emptyList()
-            val s = scoreMatch(title, artist, names.joinToString("/"), artists2.joinToString("/"), 0)
+            // AMLL 的 duration 字段（毫秒）；没有就 0
+            val rd = ((o["duration"] ?: o["durationMs"]) as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
+            val rdMs = if (rd > 0 && rd < 10000) rd * 1000 else rd   // 秒 → 毫秒兜底
+            val s = LyricMatch.scoreMatch(title, artist, names.joinToString("/"), artists2.joinToString("/"), rdMs, durationMs)
             val id = (o["id"] as? JsonPrimitive)?.contentOrNull
             if (id != null && s > bestScore) {
                 bestScore = s
@@ -188,46 +344,32 @@ class LyricRepository(private val context: Context) {
             }
         }
         val id = bestId ?: return null
-        if (bestScore < 30) return null
+        if (!LyricMatch.isAcceptable(bestScore)) return null
         val get = getText("https://api.amll.dev/v1/lyrics/get?id=$id") ?: return null
         val g = json.parseToJsonElement(get).jsonObject
         val data = g["data"]?.jsonObject ?: return null
         return (data["lyrics"] as? JsonPrimitive)?.contentOrNull
     }
 
-    // ---------- 网易 ----------
-
-    private fun postJson(url: String, form: String, referer: String): String? {
-        val body = form.toRequestBody("application/x-www-form-urlencoded".toMediaType())
-        val rb = Request.Builder().url(url).post(body)
-            .header("User-Agent", UA)
-            .header("Referer", referer)
-            .header("Cookie", "appver=2.0.2; os=pc;")
-        client.newCall(rb.build()).execute().use { r ->
-            if (!r.isSuccessful) return null
-            return r.body?.string()
-        }
-    }
-
-    private fun fetchNetease(title: String, artist: String): Pair<String?, String?>? {
+    private suspend fun fetchNetease(title: String, artist: String, durationMs: Long): Pair<String?, String?>? {
         val kw = if (artist.isBlank()) title else "$title $artist"
         val form = "s=${java.net.URLEncoder.encode(kw, "UTF-8")}&type=1&offset=0&limit=10"
         val sb = postJson("https://music.163.com/api/cloudsearch/pc", form, "https://music.163.com") ?: return null
         val root = json.parseToJsonElement(sb).jsonObject
         val songs = root["result"]?.jsonObject?.get("songs") as? JsonArray ?: return null
         var bestId: Long? = null
-        var bestScore = -1000
+        var bestScore = Int.MIN_VALUE
         for (s in songs) {
             val o = s.jsonObject
             val nm = (o["name"] as? JsonPrimitive)?.contentOrNull ?: continue
             val ar = (o["ar"] as? JsonArray)?.joinToString("/") { (it.jsonObject["name"] as? JsonPrimitive)?.contentOrNull ?: "" } ?: ""
             val dt = (o["dt"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
             val id = (o["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: continue
-            val sc = scoreMatch(title, artist, nm, ar, dt)
+            val sc = LyricMatch.scoreMatch(title, artist, nm, ar, dt, durationMs)
             if (sc > bestScore) { bestScore = sc; bestId = id }
         }
         val id = bestId ?: return null
-        if (bestScore < 20) return null
+        if (!LyricMatch.isAcceptable(bestScore)) return null
         val lyricJson = getText(
             "https://music.163.com/api/song/lyric?id=$id&lv=-1&tv=-1&yv=-1",
             referer = "https://music.163.com",
@@ -238,33 +380,32 @@ class LyricRepository(private val context: Context) {
         return yrc to lrc
     }
 
-    // ---------- 酷狗 ----------
-
-    private fun fetchKugou(title: String, artist: String, durMs: Long): Pair<String?, String?>? {
+    private suspend fun fetchKugou(title: String, artist: String, durMs: Long): Pair<String?, String?>? {
         val kw = if (artist.isBlank()) title else "$title $artist"
         val su = "https://songsearch.kugou.com/song_search_v2?keyword=" +
             java.net.URLEncoder.encode(kw, "UTF-8") + "&platform=WebFilter&page=1&pagesize=5"
         val sbody = getText(su) ?: return null
         val lists = json.parseToJsonElement(sbody).jsonObject["data"]?.jsonObject?.get("lists") as? JsonArray ?: return null
         var hash: String? = null
-        var best = -1000
+        var best = Int.MIN_VALUE
         for (l in lists) {
             val o = l.jsonObject
             val fn = (o["FileName"] as? JsonPrimitive)?.contentOrNull ?: ""
             val sn = (o["SingerName"] as? JsonPrimitive)?.contentOrNull ?: ""
             val h = (o["FileHash"] as? JsonPrimitive)?.contentOrNull ?: continue
-            val sc = scoreMatch(title, artist, fn, sn, 0)
+            // Kugou duration 字段是「Duration」秒
+            val dsec = (o["Duration"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
+            val sc = LyricMatch.scoreMatch(title, artist, fn, sn, dsec * 1000, durMs)
             if (sc > best) { best = sc; hash = h }
         }
         val h = hash ?: return null
-        if (best < 20) return null
+        if (!LyricMatch.isAcceptable(best)) return null
         val cbody = getText("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=$h") ?: return null
         val cands = json.parseToJsonElement(cbody).jsonObject["candidates"] as? JsonArray ?: return null
         val c = cands.firstOrNull()?.jsonObject ?: return null
         val id = (c["id"] as? JsonPrimitive)?.contentOrNull ?: return null
         val ak = (c["accesskey"] as? JsonPrimitive)?.contentOrNull ?: return null
 
-        // KRC
         val kjson = getText(
             "https://lyrics.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$ak&fmt=krc&charset=utf8",
             referer = "https://www.kugou.com/",
@@ -274,7 +415,6 @@ class LyricRepository(private val context: Context) {
             val content = runCatching { json.parseToJsonElement(kjson).jsonObject["content"]?.jsonPrimitive?.contentOrNull }.getOrNull()
             if (content != null) krcPlain = LyricParser.decryptKrc(content)
         }
-        // LRC 兜底
         val ljson = getText(
             "https://lyrics.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$ak&fmt=lrc&charset=utf8",
             referer = "https://www.kugou.com/",
@@ -287,35 +427,6 @@ class LyricRepository(private val context: Context) {
             }
         }
         return krcPlain to lrcText
-    }
-
-    // ---------- 打分 ----------
-
-    private fun cleanTitle(s: String): String {
-        var t = s.replace(Regex("""[（(【\[]([^）)\]】]*)[）)\]】]""")) { m ->
-            val inner = m.groupValues[1].lowercase()
-            if (listOf("live", "remix", "cover", "dj", "伴奏", "现场", "翻唱", "inst", "karaoke").any { inner.contains(it) }) " " else m.value
-        }
-        return t.replace(Regex("""\s+"""), " ").trim().lowercase()
-    }
-
-    private fun scoreMatch(qTitle: String, qArtist: String, rName: String, rArtist: String, rDur: Long): Int {
-        val qt = cleanTitle(qTitle)
-        val rt = cleanTitle(rName)
-        var s = 0
-        if (qt == rt) s += 50
-        else if (rt.contains(qt) || qt.contains(rt)) s += 30
-        else s -= 40
-        val qa = qArtist.lowercase().trim()
-        val ra = rArtist.lowercase().trim()
-        if (qa.isNotEmpty() && ra.isNotEmpty()) {
-            if (ra.contains(qa) || qa.contains(ra)) s += 40
-            else {
-                val toks = qa.split(' ', '/', ',', '、')
-                if (toks.any { it.isNotBlank() && ra.contains(it) }) s += 20 else s -= 20
-            }
-        }
-        return s
     }
 
     // ---------- 磁盘缓存 ----------

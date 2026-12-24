@@ -110,12 +110,9 @@ class MusicController private constructor(private val appContext: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
         val next = s.index + 1
-        if (next > s.queue.lastIndex) {
-            // 到底：顺序模式回到 0；单曲模式也回 0（整个列表循环更符合直觉）
-            _state.value = s.copy(index = 0)
-        } else {
-            _state.value = s.copy(index = next)
-        }
+        val idx = if (next > s.queue.lastIndex) 0 else next
+        // 370：切歌立刻把进度归零，否则歌词时钟会接着上一首的秒数走
+        _state.value = s.copy(index = idx, positionMs = 0L)
         startCurrent(context)
     }
 
@@ -124,7 +121,7 @@ class MusicController private constructor(private val appContext: Context) {
         if (s.queue.isEmpty()) return
         val prev = s.index - 1
         val idx = if (prev < 0) s.queue.lastIndex else prev
-        _state.value = s.copy(index = idx)
+        _state.value = s.copy(index = idx, positionMs = 0L)
         startCurrent(context)
     }
 
@@ -132,7 +129,7 @@ class MusicController private constructor(private val appContext: Context) {
     fun playAt(context: Context, index: Int) {
         val s = _state.value
         if (index !in s.queue.indices) return
-        _state.value = s.copy(index = index)
+        _state.value = s.copy(index = index, positionMs = 0L)
         startCurrent(context)
     }
 
@@ -214,12 +211,8 @@ class MusicController private constructor(private val appContext: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
         val next = s.index + 1
-        if (next > s.queue.lastIndex) {
-            // 列表循环：回到第一首
-            _state.value = s.copy(index = 0)
-        } else {
-            _state.value = s.copy(index = next)
-        }
+        val idx = if (next > s.queue.lastIndex) 0 else next   // 列表循环：回到第一首
+        _state.value = s.copy(index = idx, positionMs = 0L)
         startCurrent(context)
     }
 

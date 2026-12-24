@@ -41,6 +41,8 @@ data class LyricDocument(
     val source: LyricSourceKind,
     /** 原始文本（调试/缓存用，可为空）。 */
     val raw: String? = null,
+    /** 370：本次歌词来源的细标签（如 "local:sibling" / "local:tree" / "local_notfound"），UI 可选展示。 */
+    val sourceTag: String = "",
 ) {
     val isWordLevel: Boolean get() = lines.any { it.isWordLevel }
 
