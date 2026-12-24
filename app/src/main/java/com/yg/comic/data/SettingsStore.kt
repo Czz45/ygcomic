@@ -91,6 +91,7 @@ class SettingsStore(private val context: Context) {
         val TTS_ACTIVE_PROFILE_ID = stringPreferencesKey("tts_active_profile_id")
         // 目录智能排序（小说/漫画阅读器目录弹窗共用开关，默认关=按源顺序）
         val SMART_TOC_SORT = booleanPreferencesKey("smart_toc_sort")
+        val LYRIC_EFFECT = stringPreferencesKey("lyric_effect")
     }
 
     /** WebDAV 备份配置（服务器地址、账号、密码、目录）。目录默认 legado，与阅读App保持一致。 */
@@ -521,4 +522,9 @@ class SettingsStore(private val context: Context) {
     /** 默认关=false=按书源原始顺序；开=true=按章号理顺（第一章在前），仅影响目录展示/点选映射。 */
     val smartTocSort: Flow<Boolean> = context.dataStore.data.map { it[Keys.SMART_TOC_SORT] ?: false }
     suspend fun setSmartTocSort(v: Boolean) = context.dataStore.edit { it[Keys.SMART_TOC_SORT] = v }
+
+    // ===== 369 歌词页特效 =====
+    /** 歌词页当前特效（11 选 1，持久化）。键值见 com.yg.comic.music.lyrics.LyricEffects。 */
+    val lyricEffect: Flow<String> = context.dataStore.data.map { it[Keys.LYRIC_EFFECT] ?: "classic" }
+    suspend fun setLyricEffect(v: String) = context.dataStore.edit { it[Keys.LYRIC_EFFECT] = v }
 }
