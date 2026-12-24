@@ -16,6 +16,7 @@ const SOURCE_BAD_WORDS: &[&str] = &[
     "废文", "feiwen", "情人", "qingren", "色情", "情色", "成人", "无码", "乱伦", "调教", "性爱", "淫",
     "伦理", "luanlun", "乡土", "少妇", "熟妇", "嫂子", "岳母", "耽美", "danmei", "boylove", "纯爱",
     "chunai", "百合", "yuri", "腐女", "腐向", "福利姬", "啪啪", "蜜桃", "娇喘",
+    "🔞", "里番", "韩漫", "h漫", "禁验", "无修", "本子", "涩", "擦边", "nsfw", "污漫", "r18", "污",
 ];
 
 const BOOK_BAD_WORDS: &[&str] = &[
@@ -370,7 +371,11 @@ fn probe_one(src_json: &str, keywords: &[&str], stype: i64) -> serde_json::Value
     let mut items: Vec<(source_engine::model::SearchBook, String)> = Vec::new();
     let mut last_err = String::from("no search results");
 
-    for kw in keywords.iter().take(3) {
+    let t0 = std::time::Instant::now();
+    for kw in keywords.iter().take(6) {
+        if t0.elapsed().as_secs() > 30 {
+            break;
+        }
         let kw = *kw;
         if items.len() >= 10 {
             break;
@@ -411,7 +416,7 @@ fn probe_one(src_json: &str, keywords: &[&str], stype: i64) -> serde_json::Value
     let mut book_details: Vec<serde_json::Value> = Vec::new();
 
     for (b, kw) in items.iter() {
-        if pass_books.len() >= 2 {
+        if pass_books.len() >= 2 || t0.elapsed().as_secs() > 75 {
             break;
         }
         if pass_books.iter().any(|(u, _, _)| u == &b.book_url) {
@@ -474,6 +479,9 @@ fn main() {
     let done = std::sync::Arc::new(AtomicUsize::new(0));
     let total = end - start;
 
+    let t_start = std::time::Instant::now();
+    let deadline_secs: u64 = std::env::var("YG_PROBE_DEADLINE_SECS")
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(240);
     std::thread::scope(|s| {
         for _ in 0..threads {
             let arr = &filtered;
@@ -485,6 +493,9 @@ fn main() {
             let novel_kws = &novel_kws;
             let comic_kws = &comic_kws;
             s.spawn(move || loop {
+                if t_start.elapsed().as_secs() >= deadline_secs {
+                    break;
+                }
                 let idx = next.fetch_add(1, Ordering::SeqCst);
                 if idx >= total {
                     break;

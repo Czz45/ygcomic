@@ -3,7 +3,7 @@
 //!
 //! 书源 JSON 字段名对齐 legado。这里用一个轻量包装读取。
 
-use crate::http::{build_url, split_request_options, Fetcher, UreqFetcher};
+use crate::http::{Fetcher, UreqFetcher};
 use crate::model::*;
 use crate::rule::{get_list, get_string, RuleCtx};
 use serde_json::Value;
@@ -155,9 +155,8 @@ pub fn search_with<F: crate::http::Fetcher>(
     if src.search_url.is_empty() {
         return Err("该源未配置 searchUrl".into());
     }
-    let (tmpl, method, body, charset) = split_request_options(&src.search_url, key, page);
-    let url = build_url(&tmpl, key, page, &src.url, &src.url);
-    let hdr = crate::http::merge_headers(&src.header, "");
+    let (url, method, body, charset, hdr) =
+        crate::http::prepare_request(&src.url, &src.search_url, &src.header, "", "", "", key, page);
     let (html, real_base) = fetch_with_options(fetcher, &url, &hdr, &method, &body, &charset)?;
     let base = if real_base.is_empty() { url.clone() } else { real_base };
     let c = ctx(src, &base, fetcher);
@@ -188,9 +187,8 @@ pub fn explore(src: &BookSource, kind_url: &str, page: i64) -> Result<Vec<Search
     } else {
         trimmed_kind
     };
-    let (tmpl, method, body, charset, extra_hdrs) = crate::http::split_request_full(kind_str, "", page);
-    let url = build_url(&tmpl, "", page, &src.url, &src.url);
-    let hdr = crate::http::merge_headers(&src.header, &extra_hdrs);
+    let (url, method, body, charset, hdr) =
+        crate::http::prepare_request(&src.url, kind_str, &src.header, "", "", "", "", page);
     let (html, real_base) = fetch_with_options(&fetcher, &url, &hdr, &method, &body, &charset)?;
     let base = if real_base.is_empty() { url.clone() } else { real_base };
     let c = ctx(src, &base, &fetcher);
@@ -330,11 +328,19 @@ pub fn detect_meta_content(html: &str, property: &str) -> Option<String> {
 
 pub fn detail(src: &BookSource, book_url: &str) -> Result<BookDetail, String> {
     let fetcher = UreqFetcher::default();
+    detail_with(src, book_url, &fetcher)
+}
+
+pub fn detail_with<F: crate::http::Fetcher>(
+    src: &BookSource,
+    book_url: &str,
+    fetcher: &F,
+) -> Result<BookDetail, String> {
     // bookUrl 也可能携带 Legado 请求选项（如 `/book/123,{"method":"POST","body":"..."}`），
     // 必须拆出真实 URL、method/body/headers 再请求，不能把 `,{...}` 拼进 URL 路径发 GET。
-    let (req_url, method, body, charset, extra_hdrs) = crate::http::split_request_full(book_url, "", 1);
-    let hdr = crate::http::merge_headers(&src.header, &extra_hdrs);
-    let (html, real_base) = fetch_with_options(&fetcher, &req_url, &hdr, &method, &body, &charset)?;
+    let (req_url, method, body, charset, hdr) =
+        crate::http::prepare_request(&src.url, book_url, &src.header, "", "", "", "", 1);
+    let (html, real_base) = fetch_with_options(fetcher, &req_url, &hdr, &method, &body, &charset)?;
     // legado: 封面相对路径以重定向后的真实 URL(res.url)为 base，
     // 而不是原始请求 URL —— 很多站点详情页会跳转，用原 URL 拼出的封面 404。
     let base = if real_base.is_empty() {
@@ -342,7 +348,7 @@ pub fn detail(src: &BookSource, book_url: &str) -> Result<BookDetail, String> {
     } else {
         real_base.as_str()
     };
-    let c = ctx(src, base, &fetcher);
+    let c = ctx(src, base, fetcher);
     // init：书源的详情规则要作用在 JSON 的子节点上（酷我 $.data、企鹅 $.data.bookInfo）。
     // 不认 init 时，`$.title`、`{{$.book_id}}`、`{{$.resourceID}}` 全都取不到，
     // 目录地址被拼成 /novels/api/book//chapters 这种，就是"抓不到目录"的真凶。
@@ -381,13 +387,21 @@ pub fn detail(src: &BookSource, book_url: &str) -> Result<BookDetail, String> {
 /// 目录
 pub fn toc(src: &BookSource, toc_url: &str) -> Result<Vec<Chapter>, String> {
     let fetcher = UreqFetcher::default();
+    toc_with(src, toc_url, &fetcher)
+}
+
+pub fn toc_with<F: crate::http::Fetcher>(
+    src: &BookSource,
+    toc_url: &str,
+    fetcher: &F,
+) -> Result<Vec<Chapter>, String> {
     // 有些源（企鹅系）目录也要 POST：tocUrl 本身带 `,{method,body}` 选项
-    let (real_url, method, body, charset, extra_hdrs) = crate::http::split_request_full(toc_url, "", 1);
-    let hdr = crate::http::merge_headers(&src.header, &extra_hdrs);
+    let (real_url, method, body, charset, hdr) =
+        crate::http::prepare_request(&src.url, toc_url, &src.header, "", "", "", "", 1);
     // 注意：即使 method 为空也要用拆分后的 real_url + 合并后的 headers（书源常只写 `,{headers:{...}}` 或 `,{Cookie:...}`）
-    let (html, real_base) = fetch_with_options(&fetcher, &real_url, &hdr, &method, &body, &charset)?;
+    let (html, real_base) = fetch_with_options(fetcher, &real_url, &hdr, &method, &body, &charset)?;
     let base = if real_base.is_empty() { real_url.as_str() } else { real_base.as_str() };
-    let c = ctx(src, base, &fetcher);
+    let c = ctx(src, base, fetcher);
     let items = get_list(&src.t_chapter_list, &html, &c);
     let mut out = Vec::new();
     for item_html in items {
@@ -409,6 +423,14 @@ pub fn toc(src: &BookSource, toc_url: &str) -> Result<Vec<Chapter>, String> {
 /// 正文 —— 支持 nextContentUrl 翻页拼接，图片转占位
 pub fn content(src: &BookSource, chapter_url: &str) -> Result<Content, String> {
     let fetcher = UreqFetcher::default();
+    content_with(src, chapter_url, &fetcher)
+}
+
+pub fn content_with<F: crate::http::Fetcher>(
+    src: &BookSource,
+    chapter_url: &str,
+    fetcher: &F,
+) -> Result<Content, String> {
     let mut text = String::new();
     let mut images: Vec<String> = Vec::new();
     let mut title = String::new();
@@ -418,9 +440,9 @@ pub fn content(src: &BookSource, chapter_url: &str) -> Result<Content, String> {
         guard += 1;
         // 章节地址可能是「URL,{"method":"POST","body":{...},"headers":{...}}」这种请求串
         // （企鹅阅读整站都是 POST 取正文）。以前直接当 URL GET，必然打不开。
-        let (real_url, method, body, charset, extra_hdrs) = crate::http::split_request_full(&url, "", 1);
-        let hdr = crate::http::merge_headers(&src.header, &extra_hdrs);
-        let (html, real_base) = match fetch_with_options(&fetcher, &real_url, &hdr, &method, &body, &charset) {
+        let (real_url, method, body, charset, hdr) =
+            crate::http::prepare_request(&src.url, &url, &src.header, "", "", "", "", 1);
+        let (html, real_base) = match fetch_with_options(fetcher, &real_url, &hdr, &method, &body, &charset) {
             Ok(h) => h,
             Err(e) => {
                 // 首页必须成功；后续翻页失败时保留已抓到的图片/文字，别整章报错。
@@ -429,7 +451,7 @@ pub fn content(src: &BookSource, chapter_url: &str) -> Result<Content, String> {
             }
         };
         let page_base = if real_base.is_empty() { real_url.as_str() } else { real_base.as_str() };
-        let c = ctx(src, page_base, &fetcher);
+        let c = ctx(src, page_base, fetcher);
         if title.is_empty() {
             title = first(&src.c_title, &html, &c);
         }

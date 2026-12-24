@@ -444,3 +444,168 @@ fn explore_rule_fields_fallback_all_when_no_rule_explore() {
     assert_eq!(src.e_name, src.s_name);
     assert_eq!(src.e_author, src.s_author);
 }
+
+#[derive(Debug, Clone)]
+struct RecordedCall {
+    url: String,
+    headers: String,
+    method: String,
+    body: String,
+    charset: String,
+}
+
+struct RecordingMock {
+    calls: std::cell::RefCell<Vec<RecordedCall>>,
+}
+
+impl RecordingMock {
+    fn new() -> Self {
+        Self { calls: std::cell::RefCell::new(Vec::new()) }
+    }
+
+    fn handle(&self, url: &str, header_json: &str, method: &str, body: &str, charset: &str) -> Result<String, String> {
+        self.calls.borrow_mut().push(RecordedCall {
+            url: url.to_string(),
+            headers: header_json.to_string(),
+            method: method.to_string(),
+            body: body.to_string(),
+            charset: charset.to_string(),
+        });
+        let html = if url.contains("/api/search") {
+            r#"<div class="list"><a class="t" href="/book/1">斗破苍穹</a><span class="au">天蚕土豆</span></div>"#
+        } else if url.contains("/toc") {
+            r#"<ul><li class="ch"><a href="/c/1">第1章</a></li><li class="ch"><a href="/c/2">第2章</a></li></ul>"#
+        } else if url.contains("/c/") {
+            r#"<h1 class="ct">第1章</h1><div class="con">这是正文内容，用于验证章节正文请求选项透传。</div>"#
+        } else {
+            r#"<h1 class="bn">斗破苍穹</h1><div class="toc"><a href="/toc/1">目录</a></div>"#
+        };
+        Ok(html.to_string())
+    }
+}
+
+impl Fetcher for RecordingMock {
+    fn get(&self, url: &str, h: &str, c: &str) -> Result<String, String> {
+        self.handle(url, h, "GET", "", c)
+    }
+
+    fn request(&self, url: &str, h: &str, method: &str, body: &str, c: &str) -> Result<String, String> {
+        self.handle(url, h, method, body, c)
+    }
+
+    fn request_with_base(&self, url: &str, h: &str, method: &str, body: &str, c: &str) -> Result<(String, String), String> {
+        let text = self.handle(url, h, method, body, c)?;
+        Ok((text, url.to_string()))
+    }
+}
+
+fn assert_no_inline_options(calls: &[RecordedCall]) {
+    for c in calls {
+        assert!(!c.url.contains(",{"), "请求 URL 不应残留 ,{{...}} 选项后缀: {}", c.url);
+    }
+}
+
+fn find_header(hv: &serde_json::Value, name: &str) -> Option<String> {
+    hv.as_object().and_then(|m| {
+        m.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| {
+            v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string())
+        })
+    })
+}
+
+#[test]
+fn url_options_headers_and_post_passthrough_all_stages() {
+    let src = BookSource::from_json(r#"{
+      "bookSourceName":"透传测试源","bookSourceUrl":"https://src.local",
+      "header":"{\"User-Agent\":\"TestUA/1.0\",\"Cookie\":\"old=1\"}",
+      "searchUrl":"/api/search?q={{key}}&p={{page}},{\"method\":\"POST\",\"body\":\"keyword={{key}}&page={{page}}\",\"headers\":{\"X-Custom\":\"search-x\",\"Cookie\":\"sid=search1\",\"Referer\":\"https://src.local/ref\"},\"charset\":\"utf-8\"}",
+      "ruleSearch":{"bookList":".list","name":".t@text","author":".au@text","bookUrl":".t@href"},
+      "ruleBookInfo":{"name":".bn@text","tocUrl":".toc a@href"},
+      "ruleToc":{"chapterList":".ch","chapterName":"a@text","chapterUrl":"a@href"},
+      "ruleContent":{"title":".ct@text","content":".con@html"}
+    }"#).unwrap();
+
+    let mock = RecordingMock::new();
+
+    // 1. search：非白名单 header（X-Custom）+ Cookie 覆盖 + POST body 模板替换 + URL 剥离 ,{...}
+    let books = crate::api::search_with(&src, "斗破苍穹", 2, &mock).expect("search ok");
+    assert_eq!(books.len(), 1);
+    {
+        let calls = mock.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        let c = &calls[0];
+        assert_no_inline_options(&calls);
+        assert!(c.url.starts_with("https://src.local/api/search?"), "search url: {}", c.url);
+        assert!(c.url.contains("q=") && c.url.contains("p=2"), "search query 保留: {}", c.url);
+        assert!(c.method.eq_ignore_ascii_case("post"), "method 应为 POST，实际 {}", c.method);
+        assert!(c.body.contains("page=2") && c.body.contains("keyword="), "POST body: {}", c.body);
+        let hv: serde_json::Value = serde_json::from_str(&c.headers).unwrap();
+        assert_eq!(find_header(&hv, "X-Custom").as_deref(), Some("search-x"), "headers: {}", c.headers);
+        assert_eq!(find_header(&hv, "Cookie").as_deref(), Some("sid=search1"), "Cookie 应被选项覆盖: {}", c.headers);
+        assert_eq!(find_header(&hv, "Referer").as_deref(), Some("https://src.local/ref"));
+        assert_eq!(find_header(&hv, "User-Agent").as_deref(), Some("TestUA/1.0"), "默认 UA 应保留: {}", c.headers);
+    }
+
+    // 2. detail：URL 带非白名单 headers + POST body
+    let _d = crate::api::detail_with(
+        &src,
+        "https://src.local/book/1,{\"method\":\"POST\",\"body\":\"bid=9\",\"headers\":{\"X-Custom\":\"detail-x\",\"X-Trace\":\"t-1\"}}",
+        &mock,
+    ).expect("detail ok");
+    {
+        let calls = mock.calls.borrow();
+        assert_no_inline_options(&calls);
+        let c = calls.last().unwrap();
+        assert_eq!(c.url, "https://src.local/book/1");
+        assert!(c.method.eq_ignore_ascii_case("post"));
+        assert_eq!(c.body, "bid=9");
+        let hv: serde_json::Value = serde_json::from_str(&c.headers).unwrap();
+        assert_eq!(find_header(&hv, "X-Custom").as_deref(), Some("detail-x"));
+        assert_eq!(find_header(&hv, "X-Trace").as_deref(), Some("t-1"));
+    }
+
+    // 3. toc：仅 headers（GET，无 method/body）也应合并非白名单头并剥掉 ,{...}
+    let chs = crate::api::toc_with(
+        &src,
+        "https://src.local/toc/1,{\"headers\":{\"X-Custom\":\"toc-x\",\"Cookie\":\"toc-c=1\"}}",
+        &mock,
+    ).expect("toc ok");
+    assert_eq!(chs.len(), 2);
+    {
+        let calls = mock.calls.borrow();
+        assert_no_inline_options(&calls);
+        let c = calls.last().unwrap();
+        assert_eq!(c.url, "https://src.local/toc/1");
+        assert!(c.method.eq_ignore_ascii_case("get") || c.method.is_empty(), "toc method: {}", c.method);
+        let hv: serde_json::Value = serde_json::from_str(&c.headers).unwrap();
+        assert_eq!(find_header(&hv, "X-Custom").as_deref(), Some("toc-x"));
+        assert_eq!(find_header(&hv, "Cookie").as_deref(), Some("toc-c=1"));
+    }
+
+    // 4. content：URL 带 POST body + headers
+    let ct = crate::api::content_with(
+        &src,
+        "https://src.local/c/1,{\"method\":\"POST\",\"body\":\"cid=1\",\"headers\":{\"X-Custom\":\"c-x\"}}",
+        &mock,
+    ).expect("content ok");
+    assert!(ct.text.contains("正文内容"), "正文解析: {}", ct.text);
+    {
+        let calls = mock.calls.borrow();
+        assert_no_inline_options(&calls);
+        let c = calls.last().unwrap();
+        assert_eq!(c.url, "https://src.local/c/1");
+        assert!(c.method.eq_ignore_ascii_case("post"));
+        assert_eq!(c.body, "cid=1");
+        let hv: serde_json::Value = serde_json::from_str(&c.headers).unwrap();
+        assert_eq!(find_header(&hv, "X-Custom").as_deref(), Some("c-x"));
+    }
+}
+
+#[test]
+fn js_multi_statement_and_bare_expression() {
+    let f = DummyFetcher;
+    let c = ctx("https://a.com", &f);
+    assert_eq!(crate::js::eval("var a = 10; var b = 20; a + b", "raw", &c), "30");
+    assert_eq!(crate::js::eval("result.toUpperCase() + '!'", "abc", &c), "ABC!");
+    assert_eq!(crate::js::eval("var x = result.trim(); x.split('').reverse().join('')", " abc ", &c), "cba");
+}

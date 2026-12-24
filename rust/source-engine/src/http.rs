@@ -75,7 +75,12 @@ impl Default for UreqFetcher {
         // 电脑上的书源探针走本机代理：api::search/detail/toc 内部用的是 default fetcher，
         // 之前它们不认 YG_PROXY，外网源在 PC 上必 DNS/连接失败。Android 端没有这个环境变量，不受影响。
         let proxy = std::env::var("YG_PROXY").ok().filter(|p| !p.trim().is_empty());
-        Self { timeout_secs: 20, proxy }
+        let timeout_secs = std::env::var("YG_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&t| t > 0)
+            .unwrap_or(20);
+        Self { timeout_secs, proxy }
     }
 }
 
@@ -705,7 +710,7 @@ fn charset_from_template(template: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::abs_url;
+    use super::{abs_url, prepare_request, urlencode_for_charset};
 
     #[test]
     fn abs_url_keeps_legado_options_suffix() {
@@ -726,9 +731,9 @@ mod tests {
 
     #[test]
     fn abs_url_chinese_root_and_query() {
-        assert_eq!(abs_url("https://a.com/novel/123.html", "/search.php?q=斗破苍穹"), "https://a.com/search.php?q=斗破苍穹");
+        assert_eq!(abs_url("https://a.com/novel/123.html", "/search.php?q=斗破苍穹"), "https://a.com/search.php?q=%E6%96%97%E7%A0%B4%E8%8B%8D%E7%A9%B9");
         assert_eq!(abs_url("https://a.com/novel/123.html", "?page=2"), "https://a.com/novel/123.html?page=2");
-        assert_eq!(abs_url("http://a.com/a/", "//img.b.com/封面.jpg"), "http://img.b.com/封面.jpg");
+        assert_eq!(abs_url("http://a.com/a/", "//img.b.com/封面.jpg"), "http://img.b.com/%E5%B0%81%E9%9D%A2.jpg");
     }
 
     #[test]
