@@ -81,6 +81,7 @@ object SourceRepository {
     fun providerFor(sourceJson: String): SourceProvider {
         val compact = sourceJson.replace(Regex("\\s"), "")
         return when {
+            compact.contains("\"provider\":\"fanqieaudio\"") -> SourceProviderRegistry.get("fanqieaudio")
             compact.contains("\"provider\":\"fanqie\"") -> SourceProviderRegistry.get("fanqie")
             compact.contains("\"provider\":\"qimao\"") -> SourceProviderRegistry.get("qimao")
             compact.contains("\"provider\":\"mihon\"") -> SourceProviderRegistry.get("mihon")

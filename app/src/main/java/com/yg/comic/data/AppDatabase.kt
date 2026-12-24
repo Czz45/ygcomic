@@ -68,6 +68,7 @@ const val ORIGIN_LEGADO = "legado"
 const val ORIGIN_YICIYUAN = "yiciyuan"
 const val ORIGIN_MIHON = "mihon"
 const val ORIGIN_FANQIE = "fanqie"
+const val ORIGIN_FANQIE_AUDIO = "fanqieaudio"
 const val ORIGIN_QIMAO = "qimao"
 
 /** 由订阅链接派生项目标记；新增来源只要在此加一条字符串规则，不改表结构。 */
@@ -75,6 +76,7 @@ fun originTypeOf(subscribeUrl: String): String = when {
     subscribeUrl.startsWith("mihon://") -> ORIGIN_MIHON
     subscribeUrl == "builtin://yiciyuan" -> ORIGIN_YICIYUAN
     subscribeUrl == "builtin://fanqie" -> ORIGIN_FANQIE
+    subscribeUrl == "builtin://fanqieaudio" -> ORIGIN_FANQIE_AUDIO
     subscribeUrl == "builtin://qimao" -> ORIGIN_QIMAO
     else -> ORIGIN_LEGADO
 }
@@ -84,7 +86,7 @@ fun originTypeOf(subscribeUrl: String): String = when {
  * 会随包版本升级被覆盖、被清理；用户自己添加/导入的源（subscribeUrl 为空或用户自己的订阅、
  * 以及 mihon://installed、mihon://<包名>、mihon://store-all 等用户操作产生的行）一律不在此列，永不覆盖/删除。
  */
-val BUNDLE_SUBSCRIPTIONS: Set<String> = setOf("builtin://premium", "builtin://yiciyuan", "builtin://fanqie", "builtin://qimao", "mihon://builtin")
+val BUNDLE_SUBSCRIPTIONS: Set<String> = setOf("builtin://premium", "builtin://yiciyuan", "builtin://fanqie", "builtin://fanqieaudio", "builtin://qimao", "mihon://builtin")
 
 fun isBundleManagedSubscription(subscribeUrl: String): Boolean = subscribeUrl in BUNDLE_SUBSCRIPTIONS
 

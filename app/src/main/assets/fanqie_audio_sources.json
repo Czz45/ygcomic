@@ -1,0 +1,11 @@
+[
+  {
+    "bookSourceName": "番茄听书",
+    "bookSourceUrl": "https://fanqienovel.com",
+    "bookSourceGroup": "番茄",
+    "bookSourceType": 1,
+    "bookSourceComment": "番茄听书独立源（番茄畅听音频，playinfo + CENC-AES-CTR 本地解密，不依赖 legado 规则引擎）",
+    "provider": "fanqieaudio",
+    "enabled": true
+  }
+]

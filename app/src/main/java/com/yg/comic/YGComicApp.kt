@@ -26,6 +26,10 @@ class YGComicApp : Application() {
         AppDiagnostics.init(noBackupFilesDir)
         repo = BookRepository(this)
 
+        // 番茄听书：解密后的 m4a 落 cacheDir/audio；provider 没有 Context，这里把目录交给它。
+        com.yg.comic.source.fanqie.FanqieAudioProvider.audioCacheDir =
+            java.io.File(cacheDir, "audio").apply { mkdirs() }
+
         // 后台预超分队列需要一个长生命周期的 SRManager（与 UI 实例共用 companion 全局串行锁）。
         // 赋给 companion.instance 供全局复用；磁盘缓存与进度层由 PreloadSrQueue.init 内部初始化。
         val srManager = SuperResolutionManager(this, SettingsStore(this))
