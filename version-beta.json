@@ -1,8 +1,8 @@
 {
-  "size": 38530687,
-  "version": "0.1.367",
-  "code": 367,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.367/YGComic-0.1.367-release.apk",
-  "sha256": "06ee998336cae953bce02648763f27d40a9d4c1c0f20117c30b2c7ae2f88d80e",
-  "notes": "## 0.1.367（测试版）\n\n- 设置页收为 5 个大分组（内容与书源 / 阅读与朗读 / 漫画超分 / 外观与数据 / 关于与诊断），精简碎卡片\n- 修复设置页底部被悬浮 Tab 栏遮挡，底部留出安全空间\n- 包含 366 番茄听书源、365 七猫源与首页推荐流封面补齐"
+  "size": 38616787,
+  "version": "0.1.368",
+  "code": 368,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.368/YGComic-0.1.368-release.apk",
+  "sha256": "4ff03d0b07049eef3e9d160dd8f79c98f2290421744a35e6e2216375df42dd8e",
+  "notes": "## 0.1.368（测试版）\n\n- 首页改版：新增「听书 / 漫画」封面推荐流（分类胶囊切换、骨架屏与分页）\n- 书源引擎 Rust 重编并更新 libsource_engine.so（http/js 选项、prepare_request 接入详情/目录/正文）\n- 新增 7 个实测可用的社区小说源（community_verified_sources），内置源列表同步\n- 番茄听书推荐流改接真实接口（推荐榜 + 热榜 / 分类搜），分类胶囊不再硬编码关键词\n- versionCode 368 / versionName 0.1.368"
 }
