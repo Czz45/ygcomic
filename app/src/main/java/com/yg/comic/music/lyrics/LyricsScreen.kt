@@ -304,7 +304,7 @@ private fun LyricsStageHost(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.SCATTERED -> ZhiyePortStage(
+            LyricEffect.SCATTERED -> ZhiyeStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
