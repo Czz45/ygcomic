@@ -1,8 +1,8 @@
 {
-  "size": 38616787,
-  "version": "0.1.368",
-  "code": 368,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.368/YGComic-0.1.368-release.apk",
-  "sha256": "4ff03d0b07049eef3e9d160dd8f79c98f2290421744a35e6e2216375df42dd8e",
-  "notes": "## 0.1.368（测试版）\n\n- 首页改版：新增「听书 / 漫画」封面推荐流（分类胶囊切换、骨架屏与分页）\n- 书源引擎 Rust 重编并更新 libsource_engine.so（http/js 选项、prepare_request 接入详情/目录/正文）\n- 新增 7 个实测可用的社区小说源（community_verified_sources），内置源列表同步\n- 番茄听书推荐流改接真实接口（推荐榜 + 热榜 / 分类搜），分类胶囊不再硬编码关键词\n- versionCode 368 / versionName 0.1.368"
+  "size": 38682323,
+  "version": "0.1.369",
+  "code": 369,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.369/YGComic-0.1.369-release.apk",
+  "sha256": "ec90d5b5edda06590e8beca1c46fc0ab63e7e500e2aeedca8f7eb53683372afe",
+  "notes": "## 0.1.369（测试版）\n\n- 新增歌词页：11 种 Zilux2 风格歌词特效（磨砂滚动 / AM 样式 / 黑胶唱片 / 零散手写 / 重合景深 / 3D 房间 / 文闪碎片 / 纯字墨迹 / 几何色块 / PV 文字短片 / 像素旅途），可随时切换并记住选择\n- 歌词回退链：本地 .lrc → AMLL → 网易 YRC → 酷狗 KRC；逐词/逐行卡拉OK点亮\n- 横屏适配 + 手动横屏按钮；封面模糊 + 流光背景（只算一次并缓存）\n- 听书（AUDIOBOOK）不给歌词入口\n- 说明：节拍动效暂用时间相位模拟、未接真实音频 DSP；11 种特效真机观感待实测\n- versionCode 369 / versionName 0.1.369"
 }
