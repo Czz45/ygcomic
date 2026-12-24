@@ -2,12 +2,20 @@ package com.yg.comic.music.lyrics
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +67,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -150,53 +160,101 @@ fun LyricsScreen(
             else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
+    // 悬浮 HUD（顶栏 + 底部条）的显隐：进入先显示，4 秒无触摸自动隐藏；点屏幕空白处切换。
+    var hudVisible by remember { mutableStateOf(true) }
+    var hudTick by remember { mutableLongStateOf(0L) } // 每次触摸 +1，重置自动隐藏计时
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         val lines = doc?.lines ?: emptyList()
         val curLineIndex = rememberCurrentLineIndex(lines, posProvider)
 
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            LyricsTopBar(
-                title = track?.title ?: "未在播放",
-                artist = track?.artist.orEmpty(),
-                effect = effect,
-                onBack = onBack,
-                onOpenEffects = { showEffectPanel = true },
-                onToggleRotate = { landscape = !landscape },
-            )
-
-            when {
-                state.hasTrack && doc != null -> {
-                    LyricsStageHost(
-                        effect = effect,
-                        lines = lines,
-                        curIndex = curLineIndex,
-                        posProvider = posProvider,
-                        onSeek = { idx ->
-                            val l = lines.getOrNull(idx) ?: return@LyricsStageHost
-                            controller.seekTo(l.beginMs)
-                        },
-                        cover = stageCoverArt,
-                        isWide = landscape,
-                        playing = state.playing,
-                        durationMs = state.durationMs,
-                        trackTitle = track?.title.orEmpty(),
-                        trackArtist = track?.artist.orEmpty(),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                loading -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { CenterMessage("载入歌词…") }
-                !state.hasTrack -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { CenterMessage("还没有在播放的歌曲") }
-                else -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { NoLyricPane(tried, onRetry = { attempt++ }) }
+        // 舞台铺满整屏（含状态栏 / 底部导航栏区域）
+        when {
+            state.hasTrack && doc != null -> {
+                LyricsStageHost(
+                    effect = effect,
+                    lines = lines,
+                    curIndex = curLineIndex,
+                    posProvider = posProvider,
+                    onSeek = { idx ->
+                        val l = lines.getOrNull(idx) ?: return@LyricsStageHost
+                        controller.seekTo(l.beginMs)
+                    },
+                    cover = stageCoverArt,
+                    isWide = landscape,
+                    playing = state.playing,
+                    durationMs = state.durationMs,
+                    trackTitle = track?.title.orEmpty(),
+                    trackArtist = track?.artist.orEmpty(),
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CenterMessage("载入歌词…") }
+            !state.hasTrack -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CenterMessage("还没有在播放的歌曲") }
+            else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { NoLyricPane(tried, onRetry = { attempt++ }) }
+        }
 
-            LyricsBottomBar(
-                state = state,
-                posMs = posMs,
-                onPrev = { controller.prev(context) },
-                onToggle = { controller.toggle(context) },
-                onNext = { controller.next(context) },
-                onSeek = { controller.seekTo(it) },
+        // 点屏幕空白处：HUD 可见 → 立即隐藏；HUD 隐藏 → 呼出。
+        // 用 Initial pass 只「观察」不消费 → 不抢舞台的歌词 seek、也不抢 HUD 按钮的 clickable。
+        if (!showEffectPanel) {
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                        if (up != null && abs(up.position.x - down.position.x) < 24f && abs(up.position.y - down.position.y) < 24f) {
+                            if (hudVisible) hudVisible = false else {
+                                hudVisible = true
+                                hudTick += 1
+                            }
+                        }
+                    }
+                },
             )
+        }
+
+        // 4 秒无触摸自动隐藏
+        LaunchedEffect(hudVisible, hudTick) {
+            if (hudVisible && !showEffectPanel) {
+                kotlinx.coroutines.delay(4000)
+                hudVisible = false
+            }
+        }
+
+        AnimatedVisibility(
+            visible = hudVisible,
+            enter = fadeIn() + slideInVertically { -it / 6 },
+            exit = fadeOut() + slideOutVertically { -it / 6 },
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+                LyricsTopBar(
+                    title = track?.title ?: "未在播放",
+                    artist = track?.artist.orEmpty(),
+                    effect = effect,
+                    onBack = onBack,
+                    onOpenEffects = { showEffectPanel = true },
+                    onToggleRotate = { landscape = !landscape },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = hudVisible,
+            enter = fadeIn() + slideInVertically { it / 6 },
+            exit = fadeOut() + slideOutVertically { it / 6 },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                LyricsBottomBar(
+                    state = state,
+                    posMs = posMs,
+                    onPrev = { hudTick += 1; controller.prev(context) },
+                    onToggle = { hudTick += 1; controller.toggle(context) },
+                    onNext = { hudTick += 1; controller.next(context) },
+                    onSeek = { hudTick += 1; controller.seekTo(it) },
+                )
+            }
         }
 
         if (showEffectPanel) {
@@ -205,8 +263,9 @@ fun LyricsScreen(
                 onPick = { e ->
                     scope.launch { store.setLyricEffect(e.key) }
                     showEffectPanel = false
+                    hudTick += 1
                 },
-                onDismiss = { showEffectPanel = false },
+                onDismiss = { showEffectPanel = false; hudTick += 1 },
             )
         }
     }
@@ -233,47 +292,47 @@ private fun LyricsStageHost(
 ) {
     Box(modifier.fillMaxSize()) {
         when (effect) {
-            LyricEffect.FROSTED_SCROLL -> FrostedScrollStage(
+            LyricEffect.FROSTED_SCROLL -> DefaultFrostedStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.AM_STYLE -> AmStyleStage(
+            LyricEffect.AM_STYLE -> AmPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.VINYL -> VinylStage(
+            LyricEffect.VINYL -> VinylPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.SCATTERED -> ScatteredStage(
+            LyricEffect.SCATTERED -> ZhiyePortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.DEPTH_OVERLAY -> DepthOverlayStage(
+            LyricEffect.DEPTH_OVERLAY -> OverlapPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.ROOM_3D -> Room3DStage(
+            LyricEffect.ROOM_3D -> RoomPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.FLASH_SHARDS -> FlashShardsStage(
+            LyricEffect.FLASH_SHARDS -> WenflashPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.INK_TEXT -> InkTextStage(
+            LyricEffect.INK_TEXT -> TextPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.GEOMETRIC -> GeometricStage(
+            LyricEffect.FLOW -> FlowPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.PV_SHORT -> PvShortStage(
+            LyricEffect.CANDY -> CandyStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )
-            LyricEffect.PIXEL_JOURNEY -> PixelJourneyStage(
+            LyricEffect.PIXEL_JOURNEY -> PixelPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )

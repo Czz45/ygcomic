@@ -1,28 +1,28 @@
 package com.yg.comic.music.lyrics
 
 /**
- * 370 歌词页 11 种整页舞台特效（用户拍板 b 授权重做：整页布局 + 舞台场景 + 运动方式 + 色彩氛围全部独立）。
+ * 371 歌词页 11 种整页舞台特效 —— 全部按 Zilux2 原版源码直译（AGPL-3.0）。
  *
- * - 全部用 Compose 原生 Canvas / drawWithCache / graphicsLayer 自写，无 WebView/WebGL，不抄 AGPL 代码。
- * - 本文件只放枚举元数据 + 基础逐词/行进度纯函数；11 套独立舞台绘制见各 LyricStage* 文件。
- * - 旧持久化 key（如 "classic" 或 369 的文字动效 key）经 [byKey] 一律兜底到 [FROSTED_SCROLL]。
+ * - 枚举名 / key 是全组约定死的（B/C 组按同名接各自舞台函数），不要改。
+ * - 本文件只放枚举元数据 + 基础逐词/行进度纯函数；11 套独立舞台绘制见各 Stage* 文件。
+ * - 旧持久化 key（如 "classic" 或 370 的 key）经 [byKey] 一律兜底到 [FROSTED_SCROLL]。
  */
 enum class LyricEffect(
     val key: String,
     val label: String,
     val desc: String,
 ) {
-    FROSTED_SCROLL("frosted_scroll", "磨砂滚动", "毛玻璃光晕背景 + 滚动歌词流双遍裁切扫光"),
-    AM_STYLE("am_style", "AM 样式", "封面取色大卡分栏 + 当前句大字抬升点亮"),
-    VINYL("vinyl", "黑胶唱片", "唱机黑胶纹理唱臂旋转 + 底部字幕条"),
-    SCATTERED("scattered", "零散", "手写感错落倾角漂浮 + 当前句聚拢归位"),
-    DEPTH_OVERLAY("depth_overlay", "重合", "歌词层叠封面景深 + 前后句缩放退远"),
-    ROOM_3D("room_3d", "3D 房间", "透视光柱网格纵深隧道 + 歌词悬浮推进"),
-    FLASH_SHARDS("flash_shards", "文闪", "拆词碎片错位切入 + 几何色块节奏闪现"),
-    INK_TEXT("ink_text", "纯字", "纸纹墨晕宣纸底 + 超大墨迹竖排落字"),
-    GEOMETRIC("geometric", "几何", "封面四色流动几何块 + 强对比大字底衬"),
-    PV_SHORT("pv_short", "PV 文字短片", "宽银幕遮幅暗角颗粒 + 字幕卡推拉镜头"),
-    PIXEL_JOURNEY("pixel_journey", "像素旅途", "像素小狐狸赶路 + 海港森林星河三段风景"),
+    FROSTED_SCROLL("frosted_scroll", "磨砂滚动", "原版默认滚动歌词：居中大字滚动 + 逐词点亮"),
+    AM_STYLE("am_style", "AM 样式", "原版 AM 舞台：左对齐大字歌词列 + 逐词扫白抬升"),
+    VINYL("vinyl", "黑胶唱片", "原版黑胶唱片：唱片旋转 + 唱臂落下 + 歌词字幕"),
+    SCATTERED("zhiye", "零散", "原版零散：散字拼句，当前句聚拢归位"),
+    DEPTH_OVERLAY("overlap", "重合", "原版重合：多层字叠景深 + 前后句缩放退远"),
+    ROOM_3D("room", "3D 房间", "原版 3D 房间：薄荷绿纵深地毯 + 散词镜头推进"),
+    FLASH_SHARDS("wenflash", "文闪", "原版文闪：逐字闪切入场 + 退场碎片"),
+    INK_TEXT("text", "纯字", "原版纯字：发光大字 + 光柱"),
+    FLOW("flow", "拼合", "原版拼合：分镜构图 + 网点几何底纹 + 镜头连续推移"),
+    CANDY("candy", "糖果飞行", "原版糖果飞行：纵深穿越 / 高空下坠"),
+    PIXEL_JOURNEY("pixel", "像素旅途", "原版像素旅途：像素小狐狸赶路三段风景"),
     ;
 
     companion object {
