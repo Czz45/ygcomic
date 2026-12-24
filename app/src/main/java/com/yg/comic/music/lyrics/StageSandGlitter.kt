@@ -431,13 +431,14 @@ private fun sgSampleForLayout(layout: SgLineLayout?): FloatArray {
     // 多行：按原行宽比例手动逐行画
     val text = layout.text
     val lineCount = lr.lineCount
-    var y = p.textSize
+    // 用 TextLayoutResult 的真实基线把每一行画到离屏位图，避免手算 y 漂移错行
     for (li in 0 until lineCount) {
         val s = lr.getLineStart(li)
         val e = lr.getLineEnd(li, visibleEnd = true)
         val seg = text.substring(s.coerceIn(0, text.length), e.coerceIn(0, text.length)).trimEnd('\n')
-        cv.drawText(seg, 0f, y, p)
-        y += layout.fontSizePx * scale * 1.18f
+        if (seg.isEmpty()) continue
+        val baseline = lr.getLineBaseline(li) * scale
+        cv.drawText(seg, 0f, baseline, p)
     }
     val arr = sgSampleGlyphPoints(bmp, 2200)
     bmp.recycle()

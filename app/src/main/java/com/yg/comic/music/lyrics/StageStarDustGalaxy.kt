@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -200,9 +201,11 @@ private data class SdgLinePoints(
     val text: String,
 )
 
-private const val SDG_TARGET_MAX = 1800
+private const val SDG_TARGET_MAX = 3400
 
-/** 把当前句歌词画到离屏小图，按 alpha 抽样得到粒子目标点 + 记录字符着色索引。 */
+/** 把当前句歌词画到离屏小图，按 alpha 抽样得到粒子目标点 + 记录字符着色索引。
+ *  坐标约定：nx, ny ∈ [-0.5, 0.5]，相对字形包围盒（不是相对 stage 像素）；
+ *  调用方用 centerX + nx * boxW / centerY + ny * boxH 定位。 */
 private fun sdgBuildTargets(
     text: String,
     widthPx: Int,
@@ -211,18 +214,19 @@ private fun sdgBuildTargets(
 ): SdgLinePoints? {
     if (text.isBlank()) return null
     val fontSizePx = (28f * density).coerceIn(22f, 64f)
-    val maxW = widthPx.coerceAtLeast(64).toFloat()
     val layout = measurer.measure(
         text = text,
         style = TextStyle(fontSize = fontSizePx.sp, fontWeight = FontWeight.Bold, color = Color.White),
     )
-    // 离屏小位图：宽 480，高按字形比例
-    val scale = min(1f, 480f / layout.size.width.coerceAtLeast(1))
-    val bw = (layout.size.width * scale).toInt().coerceIn(8, 480)
-    val bh = (layout.size.height * scale).toInt().coerceIn(8, 400)
+    val lw = layout.size.width.coerceAtLeast(1)
+    val lh = layout.size.height.coerceAtLeast(1)
+    // 离屏小位图：宽 480（或更小），保持字形宽高比
+    val scale = min(1f, 480f / lw.toFloat())
+    val bw = (lw * scale).toInt().coerceIn(8, 480)
+    val bh = (lh * scale).toInt().coerceIn(8, 480)
     val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
     val ac = AndroidCanvas(bmp)
-    ac.scale(scale, scale)
+    ac.scale(bw.toFloat() / lw, bh.toFloat() / lh)
     val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         textSize = fontSizePx
@@ -235,27 +239,28 @@ private fun sdgBuildTargets(
     bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
     bmp.recycle()
 
-    // 每隔 ~4-5 px 抽样一个 alpha>96 的点
-    val step = if (bw * bh > 60000) 5 else 4
+    // 抽样密度：目标 ≤ SDG_TARGET_MAX 个粒子
+    val area = bw * bh
+    val step = max(2, sqrt(area.toFloat() / SDG_TARGET_MAX.toFloat()).toInt())
     val out = ArrayList<Float>(SDG_TARGET_MAX * 4)
     var i = 0
-    var stride = 0
-    while (i < px.size && stride < SDG_TARGET_MAX) {
+    var count = 0
+    while (i < px.size && count < SDG_TARGET_MAX) {
         val a = (px[i] ushr 24) and 0xFF
         if (a > 96) {
             val gx = i % bw
             val gy = i / bw
-            // 映射回 stage 坐标系：x 居中，y 取相对基线比例
-            val nx = (gx / bw.toFloat() - 0.5f) * (layout.size.width * scale / maxW)
-            val ny = (gy / bh.toFloat() - 0.5f) * (layout.size.height * scale / maxW)
-            val ci = (gx / bw.toFloat() * text.length).toInt().coerceIn(0, text.length - 1)
-            val rnd = (sdgFrac(i * 0.0137f))
+            // 归一化到 [-0.5, 0.5] 的字形相对坐标（x 相对字形宽，y 相对字形高）
+            val nx = gx.toFloat() / bw.toFloat() - 0.5f
+            val ny = gy.toFloat() / bh.toFloat() - 0.5f
+            val ci = (gx.toFloat() / bw.toFloat() * text.length).toInt().coerceIn(0, text.length - 1)
+            val rnd = sdgFrac(i * 0.0137f)
             out.add(nx); out.add(ny); out.add(ci.toFloat()); out.add(rnd)
-            stride++
+            count++
         }
         i += step
     }
-    return SdgLinePoints(out.toFloatArray(), stride, layout, text)
+    return SdgLinePoints(out.toFloatArray(), count, layout, text)
 }
 
 private fun sdgFrac(x: Float): Float {
@@ -441,7 +446,7 @@ private fun DrawScope.sdgDrawEchoLine(
         drawCircle(
             color = Color(0xFFD8E0FF).copy(alpha = alphaMul * 0.8f * tw),
             radius = 1.0f,
-            center = Offset(cx + bx * lw * fitScale, cy + by * lh * fitScale + drift),
+            center = Offset(cx + bx * boxW, cy + by * boxH + drift),
         )
     }
 }
@@ -496,9 +501,9 @@ private fun DrawScope.sdgDrawStarDust(
             wp = LyricEffectMath.lineProgress(line, posMs)
         } else wp = 1f
 
-        // 目标点（居中 + 缩放到舞台）
-        val tx = centerX + bx * lw * fitScale
-        val ty = centerY + by * lh * fitScale
+        // 目标点（居中 + 缩放到舞台）—— nx/ny ∈ [-0.5, 0.5]，乘 boxW/boxH（不含 /2）
+        val tx = centerX + bx * boxW
+        val ty = centerY + by * boxH
 
         // 全局入场：本句开始后 0.4s 内从旋臂飞入
         val lineEnter = LyricStageMath.enterEnvelope(posMs, beginMs, 520L)
@@ -519,26 +524,36 @@ private fun DrawScope.sdgDrawStarDust(
         // 已唱：璀璨白金/暖金；未唱：半透明星砂轮廓
         val bright = (converge * 0.85f + lineEnter * 0.15f).coerceIn(0f, 1f)
         val baseColor = if (converge >= 0.999f) {
-            Color(0xFFFFF3D0).copy(alpha = 0.92f)
+            Color(0xFFFFF3D0).copy(alpha = 0.95f)
         } else {
-            Color(0xFFB9B6E6).copy(alpha = 0.20f + 0.35f * bright)
+            Color(0xFFC8C6F5).copy(alpha = 0.30f + 0.40f * bright)
         }
-        val twinkle = 0.7f + 0.3f * sin(timeSec * 3f + rnd * 40f)
+        val twinkle = 0.75f + 0.25f * sin(timeSec * 3f + rnd * 40f)
 
-        // 粒子大小：未唱轮廓细、已唱稍粗
-        val r = if (converge >= 0.999f) 2.0f + 1.6f * rnd else 1.1f + 0.8f * rnd
-        drawCircle(color = baseColor.copy(alpha = baseColor.alpha * twinkle), radius = r * (0.7f + 0.5f * energy), center = Offset(px, py))
+        // 粒子大小：未唱轮廓细、已唱稍粗（整体比 v1 亮、大）
+        val r = if (converge >= 0.999f) 2.4f + 1.8f * rnd else 1.3f + 0.9f * rnd
+        drawCircle(color = baseColor.copy(alpha = (baseColor.alpha * twinkle).coerceIn(0f, 1f)), radius = r * (0.8f + 0.5f * energy), center = Offset(px, py))
+        // 已唱粒子的暖金微光（提升整体亮度）
+        if (converge >= 0.999f) {
+            drawCircle(color = Color(0xFFFFD98A).copy(alpha = 0.22f * energy), radius = r * 2.1f, center = Offset(px, py))
+        }
     }
 
     // ---- 已唱高亮层：清晰文字本体（保证可读性）+ 扫光 ----
     val textLeft = centerX - boxW / 2f
     val textTop = centerY - boxH / 2f
+    // 暗色径向晕影（局部暗晕，让字在银河上可读）—— 一个软椭圆暗斑
+    drawOval(
+        color = Color(0x88060A18),
+        topLeft = Offset(centerX - boxW * 0.62f, centerY - boxH * 0.85f),
+        size = Size(boxW * 1.24f, boxH * 1.70f),
+    )
     // 未唱文字：半透明叠加
     drawText(
         textLayoutResult = layout,
-        color = Color.White.copy(alpha = 0.30f),
+        color = Color(0xFFDDE4FF).copy(alpha = 0.62f),
         topLeft = Offset(textLeft, textTop),
-        alpha = 0.30f,
+        alpha = 0.62f,
     )
     // 已唱文字：整句文字按整句 progress clipRect 裁切（逐词扫白）
     val sweep = if (line != null) LyricStageMath.sweepOverallProgress(line, posMs) else 1f
@@ -547,6 +562,12 @@ private fun DrawScope.sdgDrawStarDust(
         clipRect(
             left = textLeft, top = textTop, right = textLeft + clipW, bottom = textTop + boxH
         ) {
+            // 暗影底（让已唱字更跳）
+            drawText(
+                textLayoutResult = layout,
+                color = Color(0xCC060A18),
+                topLeft = Offset(textLeft + 2f, textTop + 2f),
+            )
             drawText(
                 textLayoutResult = layout,
                 color = Color(0xFFFFF8E0),
@@ -558,8 +579,8 @@ private fun DrawScope.sdgDrawStarDust(
     if (sweep > 0.05f) {
         drawText(
             textLayoutResult = layout,
-            color = Color(0xFFFFC97A).copy(alpha = 0.22f * energy),
-            topLeft = Offset(textLeft, textTop),
+            color = Color(0xFFFFC97A).copy(alpha = 0.16f * energy),
+            topLeft = Offset(textLeft - 2f, textTop - 2f),
         )
     }
 }

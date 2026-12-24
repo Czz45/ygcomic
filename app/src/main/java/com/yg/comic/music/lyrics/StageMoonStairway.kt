@@ -222,20 +222,20 @@ half4 main(float2 fragCoord) {
     // 月面（球面法线光照）
     if (rl < 1.0) {
         float z = sqrt(max(0.0, 1.0 - r2));
-        // 球面法线 → 光照方向随月相相位
+        // 球面法线 → 光照方向随月相相位（u_phase: 0=满月, 越大越缺）
         float phaseAng = u_phase;
         float3 lightDir = normalize(float3(sin(phaseAng), -0.22, cos(phaseAng)));
         float3 nrm = float3(md2.x, md2.y, z);
         float lam = max(dot(nrm, lightDir), 0.0);
         lam = pow(lam, 0.8);
+        // 保留一点环境光：暗部仍能看出月面纹理（月亮始终是画面视觉中心）
+        lam = max(lam, 0.16 + 0.10 * (1.0 - rl));
 
         float surf = moonSurface(md2);
         float3 moonLit = mix(float3(1.0, 0.86, 0.42), float3(1.0, 0.98, 0.88), surf);
         moonLit *= (0.55 + 0.65 * surf);
 
-        // 月相遮罩（明暗交界）
-        float mlit = lunarMask(float2(md2.x, md2.y), u_phase);
-        float sun = lam * mlit;
+        float sun = lam;
 
         float rim = pow(1.0 - z, 3.0);
         float3 moonCol = moonLit * sun;
@@ -262,32 +262,32 @@ half4 main(float2 fragCoord) {
 }
 """
 
-// ── 3D 螺旋金阶的数学（moonfallStage: stepY/radius/orbit + moonfallCamera projection） ──
+// ── 3D 螺旋金阶的数学（自建透视相机：标准针孔投影 sx=cx+x/z*focal, sy=cy-y/z*focal） ──
 
 private class MstarCam(
     val x: Float, val y: Float, val z: Float,
-    val yaw: Float, val pitch: Float, val roll: Float,
-    val f: Float, val cx: Float, val cy: Float,
+    val yaw: Float, val pitch: Float,
+    val focal: Float, val cx: Float, val cy: Float,
 ) {
-    // moonfallCamera.view: 世界坐标 → 相机坐标（a=side, b=up, depth）
+    // 世界 → 相机（view）坐标 [right, up, forward]
     fun view(X: Float, Y: Float, Z: Float): FloatArray {
         val dx = X - x
         val dy = Y - y
         val dz = Z - z
         val cs = cos(yaw); val sn = sin(yaw)
         val side = cs * dx - sn * dz
-        val forward = cs * dz + sn * dx
+        val forward0 = cs * dz + sn * dx
         val k = cos(pitch); val s = sin(pitch)
-        val up = k * dy - s * forward
-        val depth = s * dy + k * forward
-        val cb = cos(roll); val sb = sin(roll)
-        return floatArrayOf(cb * side - sb * up, sb * side + cb * up, depth)
+        val up = k * dy - s * forward0
+        val fwd = s * dy + k * forward0
+        return floatArrayOf(side, up, fwd)
     }
 
-    // projectView → [sx, sy, scale, depth]
+    // 返回 [sx, sy, scale, depth]
     fun projectView(a: Float, b: Float, depth: Float): FloatArray {
-        val scale = f / max(0.09f, depth)
-        return floatArrayOf(cx + a * scale, cy + b * scale, scale, depth)
+        val d = max(0.06f, depth)
+        val scale = focal / d
+        return floatArrayOf(cx + a * scale, cy - b * scale, scale, depth)
     }
 
     fun project(X: Float, Y: Float, Z: Float): FloatArray {
@@ -299,47 +299,49 @@ private class MstarCam(
 // 月落星阶的稀疏视图状态（从帧内参数+时间推的场景常量）
 private class MstarScene(
     val cam: MstarCam,
-    val turn: Float,          // helix 旋转相位
-    val travel: Float,        // 阶梯整体推进（步数偏移）
+    val turn: Float,          // helix 旋转相位（弧度）
     val time: Float,          // 秒
-    val helixZ: Float,
+    val camStep: Float,       // 相机沿螺旋走过的步数
 )
 
-// 构造螺旋相机：按 moonfallStage 原版 createDescent（stairsOnly）默认参数
-// 相机固定在螺旋中轴上，沿 Y 轴匀速下降并始终抬头（pitch=90°）看前方的金阶。
+// 场景常量：螺旋阶梯几何（自建，非原版俯仰相机）
+//  - 每步绕螺旋轴转 2π/MS_N，高度每步 MS_PITCH/MS_N，半径 ~0.55..0.95
+//  - 相机永远在「下一段台阶的下方」，朝前上方看（pitch 约 28°），沿螺旋缓步爬升
+//  - 这样近处台阶大、远处台阶小且密 —— 一条螺旋金阶盘旋上升到巨月前方
+private const val MS_STEP_Y = 0.06f          // 每步升高（世界单位）: 一圈 80 步 = 4.8 高
+private const val MS_TURNS = 1.9f           // 画多少圈
+private const val MS_STEPS = (MS_N * MS_TURNS).toInt()   // 每圈 80 步
+private const val MS_R_IN = 0.30f           // 内缘半径
+private const val MS_R_OUT = 0.80f          // 外缘基准半径
+private const val MS_CAM_Z = -4.0f          // 相机在螺旋轴前方的固定距离
+private const val MS_CAM_PITCH = 0.25f
+
+private fun msRadius(q: Float): Float =
+    MS_R_OUT + 0.10f * cos(q * (MS_TAU / MS_N) * 2f)
+
 private fun msBuildScene(
     posMs: Long, curIndex: Int, lineProgress: Float, w: Float, h: Float, durationMs: Long,
 ): MstarScene {
     val t = posMs / 1000f
-    val turn = t * 4f * (PI.toFloat() / 180f)           // settings.spin = 4°/s
-    val helixZ = 0f
-    val camY = -1.82f + t * 0.21f                       // axialSpeed = 0.0035 * 60%
-    val unit = min(h, w / 1.6f)                         // 原版 unit = min(H, W / 1.6)
+    // 相机沿螺旋轴缓慢爬升：每秒 0.45 世界单位（=7.5 步/秒） + 逐句小推
+    val camStep = t * 7.5f + lineProgress * 2.0f
+    val camY = camStep * MS_STEP_Y + 1.0f
     val cam = MstarCam(
-        x = 0f, y = camY, z = 0f,
-        yaw = 0f, pitch = PI.toFloat() / 2f, roll = 0f,
-        f = 1.32f * unit, cx = w * 0.5f, cy = h * 0.49f,
+        x = 0f, y = camY, z = MS_CAM_Z,
+        yaw = 0f,                                // 朝 +z，正对螺旋轴
+        pitch = MS_CAM_PITCH,
+        focal = h * 0.62f, cx = w * 0.5f, cy = h * 0.60f,
     )
-    return MstarScene(cam = cam, turn = turn, travel = 0f, time = t, helixZ = helixZ)
+    return MstarScene(cam = cam, turn = 0f, time = t, camStep = camStep)
 }
 
-// 阶梯高度场（moonfallStage.stepY）
-private fun msStepY(q: Float, waveT: Float): Float {
-    val wave = waveT                       // 原版速度 100%：wave = t * speed * 0.01 = t
-    return (q * MS_PITCH) / MS_N +
-        0.65f * (0.116f * sin(0.142f * q - 1.46f * wave) + 0.027f * sin(0.327f * q + 0.91f * wave))
-}
-
-// 阶梯半径（moonfallStage.radius）
-private fun msRadius(q: Float, phase: Float): Float {
-    return 0.455f + (0.6f + 0.048f * cos(2f * q * (MS_TAU / MS_N) - phase) +
-        0.036f * sin(q * (MS_TAU / MS_N) * 3f + phase * 2f))
-}
+// 阶梯高度场
+private fun msStepY(q: Float): Float = q * MS_STEP_Y
 
 // 投一个螺旋台阶点：q=步号，r=半径，dy=加高，da=角度偏移
 private fun msOrbit(sc: MstarScene, q: Float, r: Float, dy: Float = 0f, da: Float = 0f): FloatArray {
     val a = q * (MS_TAU / MS_N) + sc.turn + da
-    return sc.cam.project(r * cos(a), msStepY(q, sc.time) + dy, sc.helixZ - r * sin(a))
+    return sc.cam.project(r * cos(a), msStepY(q) + dy, r * sin(a))
 }
 
 private fun DrawScope.msFillPoly(pts: List<FloatArray>, color: Color) {
@@ -362,103 +364,83 @@ private fun msSmooth(a: Float, b: Float, t: Float): Float {
     return x * x * (3f - 2f * x)
 }
 
-// 画 3D 螺旋金阶（moonfallStage drawTread 的简化高还原版）
-// 原版 alpha/shade: alpha = smooth(0.16,0.53,min(a,b,mid).depth) * smooth(7.5,2.2,mid.depth)
-//                   shade = alpha * (0.54 + 0.46*near) * base(52%) * 0.01
+// 画 3D 螺旋金阶：3D 透视投影（针孔），按深度从远到近（画家算法）。
+// 每条台阶：4 点四边形踏面（暖金高光）+ 立面厚度（暗金古铜 #7A5A24）+ 前沿发光金线。
 private fun DrawScope.msDrawStairway(
     sc: MstarScene, w: Float, h: Float, energy: Float, beat: Float,
     gold: Color, pale: Color, amber: Color, inkBlue: Color,
 ) {
-    // 阶梯半径的相位（原版 radius() 用 time 的 sin 项，简化为 0）
-    val rad = MS_TAU / MS_N
+    data class Tread(
+        val q: Float, val depth: Float,
+        val a: FloatArray, val b: FloatArray,       // 上表面 内缘 / 外缘（踏面后沿）
+        val nearA: FloatArray, val nearB: FloatArray, // 上表面 前缘 内 / 外
+        val riseA: FloatArray, val riseB: FloatArray, // 立面 下缘 内 / 外
+        val lit: Float,
+    )
 
-    data class Tread(val q: Float, val depth: Float, val a: FloatArray, val b: FloatArray,
-                     val mid: FloatArray, val main: Boolean, val alpha: Float)
-
-    val list = ArrayList<Tread>(110)
-    // 原版 stairsOnly: axisStart = floor((shaftY * N) / pitch) - 68，台阶按绝对步号流式铺开
-    val baseQ = floor((sc.cam.y * MS_N) / MS_PITCH) - 8f
-    for (k in -2..46) {
-        val q = baseQ + k
-        val r = msRadius(q, sc.turn * 0.5f)
-        val a = msOrbit(sc, q, 0.455f)
+    val list = ArrayList<Tread>(240)
+    val baseQ = sc.camStep
+    val firstQ = floor(baseQ) - 12f
+    val lastDepth = 26f
+    for (k in 0 until 240) {
+        val q = firstQ + k
+        val r = msRadius(q)
+        val rIn = MS_R_IN
+        val a = msOrbit(sc, q, rIn)
         val b = msOrbit(sc, q, r)
-        val mid = msOrbit(sc, q, 0.82f)
-        val minD = min(min(a[3], b[3]), mid[3])
-        // 原版 alpha（stairsOnly 分支；entrance 项默认 1）
-        val alpha = msSmooth(0.16f, 0.53f, minD) * msSmooth(7.5f, 2.2f, mid[3])
-        if (alpha < 0.002f) continue
-        val n = ((q.toInt() % MS_N) + MS_N) % MS_N
-        list.add(Tread(q, mid[3], a, b, mid, n % 5 == 0, alpha))
+        if (a[3] < 0.05f || b[3] < 0.05f) continue
+        if (a[3] > lastDepth || b[3] > lastDepth) continue
+        val nearA = msOrbit(sc, q + 0.86f, rIn)
+        val nearB = msOrbit(sc, q + 0.86f, r)
+        val downY = -0.030f
+        val riseA = msOrbit(sc, q + 0.86f, rIn, downY)
+        val riseB = msOrbit(sc, q + 0.86f, r, downY)
+        val depth = (a[3] + b[3]) * 0.5f
+        val lit = (1f - (depth / 14f)).coerceIn(0.15f, 1f)
+        list.add(Tread(q, depth, a, b, nearA, nearB, riseA, riseB, lit))
     }
     list.sortByDescending { it.depth }
 
     for (tr in list) {
-        val q = tr.q
-        val r = msRadius(q, sc.turn * 0.5f)
-        val a = tr.a; val b = tr.b; val mid = tr.mid
-        val alpha = tr.alpha
-        // shade: near 用深度反推（原版 near = clamp((focus[3]-mid[3])*0.61+0.66)）
-        val near = ((1.6f - tr.depth) * 0.61f + 0.66f).coerceIn(0f, 1f)
-        val shade = alpha * (0.54f + 0.46f * near) * 0.52f
+        val depth = tr.depth
+        // 近处亮、远处熄（雾化到星空里）
+        val fog = (1f - msSmooth(8f, 22f, depth)).coerceIn(0f, 1f)
+        val nearFade = msSmooth(0.15f, 0.5f, depth)
+        val alpha = fog * nearFade * (0.55f + 0.45f * tr.lit) * (0.85f + 0.15f * energy)
+        if (alpha < 0.003f) continue
+        val scale = (tr.a[2] + tr.b[2]) * 0.5f
+        val lw = (scale * 0.0055f).coerceIn(1.0f, 8f)
 
-        // 主阶金线宽（原版 w = min(h*4, mid[2]*0.00352) * line(90%)）
-        val lw = min(h * 4f, mid[2] * 0.00352f) * 0.90f
+        // 1) 踏面：暖金高光面（从上表面四角 [a, b, nearB, nearA]）
+        val slab = (1f - tr.lit * 0.55f)
+        val faceCol = Color(
+            red = (0.92f - 0.30f * slab).coerceIn(0f, 1f),
+            green = (0.68f - 0.30f * slab).coerceIn(0f, 1f),
+            blue = (0.28f - 0.16f * slab).coerceIn(0f, 1f),
+            alpha = (0.70f * alpha).coerceIn(0f, 1f),
+        )
+        msFillPoly(listOf(tr.a, tr.b, tr.nearB, tr.nearA), faceCol)
 
-        // 原版还带角度偏移 z 的上下沿点 A/B（主面用）
-        val zAng = rad * 0.78f
-        val A = msOrbit(sc, q, 0.455f, 0f, zAng)
-        val B = msOrbit(sc, q, r, 0f, zAng)
+        // 2) 立面（厚度）：暗金古铜 #7A5A24
+        val riser = Color(0xFF7A5A24).copy(alpha = (0.80f * alpha).coerceIn(0f, 1f))
+        msFillPoly(listOf(tr.nearA, tr.nearB, tr.riseB, tr.riseA), riser)
+        val riserDark = Color(0xFF3C2B10).copy(alpha = (0.55f * alpha).coerceIn(0f, 1f))
+        msFillPoly(listOf(tr.riseA, tr.riseB, tr.nearB, tr.nearA), riserDark)
 
-        val downY = (msStepY(q + 1f, sc.time) - msStepY(q, sc.time)) * 0.84f
-        val L = msOrbit(sc, q, 0.455f, downY)
-        val R = msOrbit(sc, q, r, downY)
+        // 3) 前沿发光金线（前缘 内→外）
+        msLine(tr.nearA, tr.nearB, lw * 1.5f, pale.copy(alpha = (0.95f * alpha).coerceIn(0f, 1f)))
+        drawCircle(pale.copy(alpha = (0.85f * alpha).coerceIn(0f, 1f)), lw * 1.1f, Offset(tr.nearB[0], tr.nearB[1]))
+        // 4) 踏面后沿细线（淡金）
+        msLine(tr.a, tr.b, lw * 0.7f, amber.copy(alpha = (0.55f * alpha).coerceIn(0f, 1f)))
+        // 5) 内侧竖边（内缘上下）
+        msLine(tr.a, tr.nearA, lw * 0.6f, amber.copy(alpha = (0.45f * alpha).coerceIn(0f, 1f)))
+        // 6) 立面底边
+        msLine(tr.riseA, tr.riseB, lw * 0.5f, amber.copy(alpha = (0.35f * alpha).coerceIn(0f, 1f)))
 
-        // 1) 踏面: [a,b,B,A] 玻璃面色
-        if (tr.main) {
-            msFillPoly(listOf(a, b, B, A), Color(0xFF173B7C).copy(alpha = shade * 1.4f))
-        } else {
-            msFillPoly(listOf(a, b, B, A), Color(0xFF0F2559).copy(alpha = shade * 0.8f))
-        }
-        // 2) 立面 riser: [b,B,R,?] 简化用 [b,B,R]
-        msFillPoly(listOf(b, B, R), Color(0xFFA78241).copy(alpha = shade * 0.52f))
-        // 3) 踏下台阶面 [a,b,R,L]
-        msFillPoly(listOf(a, b, R, L), Color(0xFF443F41).copy(alpha = shade * 0.55f))
-
-        // 4) L→R 边缘 （amber）
-        msLine(L, R, lw * 0.47f, amber.copy(alpha = shade * 0.64f))
-        // 5) 竖向边 a→L, b→R（pale）
-        msLine(a, L, lw * 0.8f, pale.copy(alpha = shade))
-        msLine(b, R, lw * 0.8f, pale.copy(alpha = shade))
-        // 6) b→B gold, A→B pale
-        msLine(b, B, lw * 0.68f, gold.copy(alpha = shade * 0.75f))
-        msLine(A, B, lw * 0.5f, pale.copy(alpha = shade * 0.63f))
-
-        // 7) 前缘主金线: 内→外（主阶更粗）
-        if (tr.main) {
-            val inner = msOrbit(sc, q, 0.455f - 0.015f)
-            val outer = msOrbit(sc, q, r + 0.082f)
-            msLine(inner, outer, lw * 2.02f, pale.copy(alpha = shade))
-            // 波珠 + 辉光
-            val beadR = 0.465f + (r - 0.05f - 0.465f) * (0.5f + 0.5f * sin(sc.time * 1.67f - q * 0.16f))
-            val runner = msOrbit(sc, q, beadR)
-            drawCircle(pale.copy(alpha = shade * 0.94f), lw * 1.48f, Offset(runner[0], runner[1]))
-            drawCircle(gold.copy(alpha = shade * 0.25f), lw * 5f, Offset(runner[0], runner[1]))
-            drawCircle(pale.copy(alpha = shade), lw * 1.84f, Offset(outer[0], outer[1]))
-            drawCircle(pale.copy(alpha = shade), lw * 1.31f, Offset(inner[0], inner[1]))
-        } else {
-            val inner = msOrbit(sc, q, 0.455f - 0.055f)
-            val outer = msOrbit(sc, q, r + 0.013f)
-            msLine(inner, outer, lw * 1.46f, pale.copy(alpha = shade * 0.92f))
-            // 外沿点光
-            drawCircle(pale.copy(alpha = shade * 0.9f), lw * 0.9f, Offset(outer[0], outer[1]))
-        }
-
-        // 波峰闪光（原版 crest → glint）
-        val wave = (MS_TAU * q) / (0.49f * 105f) - sc.time * 0.017f * 100f
-        val crest = (0.5f + 0.5f * sin(wave)).pow(10f * 100f / 95f)
-        if (crest > 0.05f) {
-            drawCircle(pale.copy(alpha = 0.30f * crest * alpha), lw * 5f, Offset(mid[0], mid[1]))
+        // 7) 辉光（节拍脉动）
+        if (tr.lit > 0.65f) {
+            val glowR = lw * (9f + 6f * beat)
+            drawCircle(gold.copy(alpha = (0.10f * alpha * (0.5f + 0.5f * beat)).coerceIn(0f, 1f)), glowR, Offset(tr.nearB[0], tr.nearB[1]))
         }
     }
 }
@@ -499,9 +481,9 @@ private fun msMeasureLine(
     if (line == null) return null
     val txt = line.text
     if (txt.isBlank()) return null
-    var fs = h * (if (isWide) 0.130f else 0.088f)
+    var fs = if (isWide) h * 0.108f else 44f * density
     val approx = txt.length * fs * 1.02f
-    val maxW = w * 0.84f
+    val maxW = w * 0.88f
     if (approx > maxW) fs *= maxW / approx
     val style = TextStyle(
         fontSize = (fs / density).sp,
@@ -512,7 +494,7 @@ private fun msMeasureLine(
     val lw = layout.size.width.toFloat()
     val lh = layout.size.height.toFloat()
     val cx = w * 0.5f
-    val cy = h * (if (isWide) 0.56f else 0.62f)
+    val cy = h * (if (isWide) 0.60f else 0.64f)
     return MsLineLayout(txt, layout, Offset(cx - lw / 2f, cy - lh / 2f), fs)
 }
 
@@ -526,15 +508,18 @@ private fun DrawScope.msDrawLyrics(
     val oy = lay.topLeft.y
     val sung = LyricStageMath.sweepOverallProgress(line, posMs)
 
-    // (0) 柔和暗色光晕衬底（不是圆角框）——保证文字对比度
+    // (0) 柔和暗色光晕衬底（横向椭圆径向渐变，不是圆角框）——压住金阶线条，保证文字对比度
     val cxp = ox + lw / 2f
     val cy = oy + lr.size.height / 2f
-    drawCircle(
+    val rx = lw * 0.72f + lay.fontSizePx * 1.2f
+    val ry = lr.size.height * 0.92f + lay.fontSizePx * 0.5f
+    drawOval(
         Brush.radialGradient(
-            listOf(Color(0xAA020920), Color(0x88020920), Color.Transparent),
-            center = Offset(cxp, cy), radius = max(lw * 0.62f, lay.fontSizePx * 2.2f),
+            listOf(Color(0xF0020920), Color(0xD8020920), Color(0x80020920), Color.Transparent),
+            center = Offset(cxp, cy), radius = max(rx, ry),
         ),
-        radius = max(lw * 0.62f, lay.fontSizePx * 2.2f), center = Offset(cxp, cy),
+        topLeft = Offset(cxp - rx, cy - ry),
+        size = androidx.compose.ui.geometry.Size(rx * 2f, ry * 2f),
     )
 
     // (1) 未唱：月白半透明
@@ -625,12 +610,14 @@ fun MoonStairwayStage(
                 (1f - ((posMs - curLine.beginMs).toFloat() / 700f).coerceIn(0f, 1f))
             } else 0f
 
-            // 月相：songProg → 180°（娥眉）→ 360°（满月）
+            // 月相：songProg 0→1 → 相位 0.9→0 rad → 凸月逐渐圆满（始终大部分照亮）
             val songProg = if (durationMs > 0L) (posMs.toFloat() / durationMs).coerceIn(0f, 1f) else lp
-            val phase = (-PI * 0.5f + songProg * PI).toFloat() // -90°..90° 光照角度
-            val moonX = (if (isWide) 0.78f else 0.76f).toFloat()
-            val moonY = (if (isWide) 0.26f else 0.18f).toFloat()
-            val moonR = (if (isWide) 0.30f else 0.36f).toFloat()
+            val phase = ((1f - songProg) * 0.9f).toFloat()
+            val moonX = (if (isWide) 0.52f else 0.50f).toFloat()
+            val moonY = (if (isWide) 0.30f else 0.30f).toFloat()
+            // u_moonR 是"屏幕高度单位"：0.25 * 2560 = 640px = 0.40w（竖屏要求）。
+            // 横屏（2560x1600）沿用 0.40 → 640px = 0.25w，视觉大小相当。
+            val moonR = (if (isWide) 0.40f else 0.25f).toFloat()
 
             // 1) AGSL 星空+巨月背景
             var ok = false

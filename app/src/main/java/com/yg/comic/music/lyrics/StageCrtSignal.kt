@@ -82,8 +82,8 @@ half4 main(float2 fragCoord) {
     float2 c = uv - 0.5;
     float rad = length(c * float2(1.08, 1.0));
 
-    float3 col = u_cPrimary * 0.030;
-    col += u_cPrimary * (0.07 + 0.10 * u_energy) * exp(-rad * 3.4);
+    float3 col = u_cPrimary * 0.055;
+    col += u_cPrimary * (0.13 + 0.14 * u_energy) * exp(-rad * 3.0);
 
     float grain = hs2(fragCoord * 0.85 + float2(floor(t * 24.0), 0.0));
     col += u_cPrimary * grain * grain * (0.025 + 0.10 * u_glitch);
@@ -107,8 +107,8 @@ half4 main(float2 fragCoord) {
 
     col += u_cPrimary * u_beat * 0.07 * (0.55 + 0.45 * sin(fragCoord.y * 2.7));
 
-    float vig = 1.0 - smoothstep(0.42, 0.80, rad);
-    col *= 0.20 + 0.80 * vig;
+    float vig = 1.0 - smoothstep(0.46, 0.88, rad);
+    col *= 0.42 + 0.58 * vig;
 
     float glint = 1.0 - smoothstep(0.0, 0.04, abs(uv.y - 0.06 + (uv.x - 0.5) * (uv.x - 0.5) * 0.22));
     col += float3(0.72, 0.90, 0.95) * glint * 0.030;
@@ -163,10 +163,10 @@ private fun crtScreens(w: Float, h: Float, wide: Boolean): List<CrtScreen> =
         )
     } else {
         listOf(
-            CrtScreen(0.04f * w, 0.055f * h, 0.43f * w, 0.205f * h, 1, -1),
-            CrtScreen(0.57f * w, 0.045f * h, 0.965f * w, 0.195f * h, 2, 1),
-            CrtScreen(0.02f * w, 0.225f * h, 0.30f * w, 0.355f * h, 5, 0),
-            CrtScreen(0.70f * w, 0.215f * h, 0.98f * w, 0.345f * h, 3, 0),
+            CrtScreen(0.04f * w, 0.075f * h, 0.43f * w, 0.225f * h, 1, -1),
+            CrtScreen(0.57f * w, 0.065f * h, 0.965f * w, 0.215f * h, 2, 1),
+            CrtScreen(0.02f * w, 0.245f * h, 0.30f * w, 0.375f * h, 5, 0),
+            CrtScreen(0.70f * w, 0.235f * h, 0.98f * w, 0.365f * h, 3, 0),
             CrtScreen(0.03f * w, 0.655f * h, 0.35f * w, 0.79f * h, 4, 0),
             CrtScreen(0.65f * w, 0.66f * h, 0.97f * w, 0.795f * h, 6, 0),
         )
@@ -511,7 +511,9 @@ fun CrtSignalStage(
                 )
             }
 
-            // ---- phosphor lyric (multi-layer glow, sweep clipped by sung fraction) ----
+            // ---- phosphor lyric ----
+            // 稳态：主屏当前句只画一份清晰字形主体（亮荧光绿/封面高亮）；
+            // 撕裂与 RGB 分离只在换句后 0.45s 内（glitch 窗口）或偶发 <80ms 脉冲里出现。
             val lay = pack.cur
             if (lay != null && curLine != null) {
                 val lw = lay.size.width.toFloat()
@@ -519,24 +521,30 @@ fun CrtSignalStage(
                 val tx = ml + (mw - lw) / 2f
                 val ty = mt + (mh - lh) / 2f
                 val sweep = LyricStageMath.sweepOverallProgress(curLine, posMs).coerceIn(0f, 1f)
+                // 换句后 450ms 的 glitch 窗（平方衰减）+ 偶发 80ms 脉冲（按时间片 hash）
+                val sinceBegin = (posMs - curLine.beginMs).coerceAtLeast(0L).toFloat()
+                val burst = (1f - (sinceBegin / 450f).coerceIn(0f, 1f)).let { it * it }
+                val slot = (posMs / 1600L)
+                val pulsePhase = (posMs % 1600L).toFloat() / 1600f
+                val pulse = if (crtHash01(slot.toInt(), 7) > 0.72f && pulsePhase < 0.05f) 1f - pulsePhase / 0.05f else 0f
+                val g = maxOf(burst, pulse * 0.7f)
 
-                // unlit: dim phosphor outline + faint fill (still fully readable)
-                drawText(lay, color = phosphor.copy(alpha = 0.22f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.055f))
-                drawText(lay, color = phosphor.copy(alpha = 0.30f), topLeft = Offset(tx, ty))
+                // 未唱部分：亮绿 65%（可读，不再叠双影）
+                drawText(lay, color = phosphor.copy(alpha = 0.65f), topLeft = Offset(tx, ty), alpha = 0.65f)
 
-                // RGB split on signal cut
-                if (glitch > 0.01f) {
-                    val d = 3f + 16f * glitch
-                    drawText(lay, color = Color(0xFFFF335C).copy(alpha = 0.42f * glitch), topLeft = Offset(tx - d, ty))
-                    drawText(lay, color = Color(0xFF3DF2FF).copy(alpha = 0.42f * glitch), topLeft = Offset(tx + d, ty))
+                // 已唱部分：clip 到 sweep 区间，只画一层极亮绿白字芯 + 同色外发光（低透明度 Stroke，不填字腔）
+                clipRect(tx - 6f, ty - 10f, tx + lw * sweep, ty + lh + 10f) {
+                    drawText(lay, color = phosphor.copy(alpha = 0.22f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.20f))
+                    drawText(lay, color = phosphor.copy(alpha = 0.40f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.08f))
+                    drawText(lay, color = phosphor, topLeft = Offset(tx, ty))
+                    drawText(lay, color = Color(0xFFF0FFF4).copy(alpha = 0.88f), topLeft = Offset(tx, ty))
                 }
 
-                // lit part: clip to sung fraction
-                clipRect(tx - 6f, ty - 10f, tx + lw * sweep, ty + lh + 10f) {
-                    drawText(lay, color = phosphor.copy(alpha = 0.16f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.22f))
-                    drawText(lay, color = phosphor.copy(alpha = 0.45f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.09f))
-                    drawText(lay, color = phosphor, topLeft = Offset(tx, ty))
-                    drawText(lay, color = Color.White.copy(alpha = 0.55f), topLeft = Offset(tx, ty))
+                // 短暂 glitch 重影（只在 g>0.05 时）：RGB 分离偏移
+                if (g > 0.05f) {
+                    val d = 2f + 14f * g
+                    drawText(lay, color = Color(0xFFFF335C).copy(alpha = 0.45f * g), topLeft = Offset(tx - d, ty))
+                    drawText(lay, color = Color(0xFF3DF2FF).copy(alpha = 0.45f * g), topLeft = Offset(tx + d, ty))
                 }
 
                 // scanning beam at the sweep edge

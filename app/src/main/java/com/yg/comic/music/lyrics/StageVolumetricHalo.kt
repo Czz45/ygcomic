@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -166,107 +167,92 @@ float vhCaustic(float2 p, float t) {
 half4 main(float2 fragCoord) {
     float2 res = u_res;
     float H = res.y;
+    float asp = res.x / res.y;
     float t = u_time;
-    // 高度归一化坐标（同 lightFieldShader：p = vPos / H）
-    float2 p = float2(fragCoord.x, fragCoord.y) / H;
+    // 归一化坐标：x 以 H 为单位量（apex 在 0.5*asp），y 0..1.6
+    float2 p = float2(fragCoord.x / H, fragCoord.y / H);
 
-    // ===== 雾海底色（随封面 deep/primary 调和） =====
-    float density = vhFog(p, t);
-    float tyndall = 0.10 + 0.90 * density;
-    float3 base = u_cPrimary * 0.055 + u_cSecondary * 0.025;
-    float3 col = base * (0.5 + 0.5 * density);
-    col += u_cSecondary * 0.05 * density * density;
+    // ===== 深暗底色：近黑深蓝 #070A14，四角压暗 =====
+    float3 col = float3(0.027, 0.039, 0.078);
+    float vg = length(float2((p.x - asp * 0.5) / asp, p.y - 0.52));
+    col *= 0.35 + 0.65 * smoothstep(1.05, 0.18, vg);
 
-    // ===== 丁达尔光束：6 道从顶部光源斜射而下 =====
+    // ===== 顶部光源点（随时间轻微摇摆）=====
+    float2 apex = float2(asp * 0.5 + 0.035 * sin(t * 0.23), -0.08);
+
+    // ===== 6~8 道扇形发散暖金体积光束 =====
     float3 light = float3(0.0);
     float beamSum = 0.0;
-    // 光源汇聚中心：歌词背光（shield）位置
-    float2 focus = float2(res.x / H * 0.5, 0.52);
-    float convergeAmt = u_shieldAmt;   // 强能量时光束向歌词中心聚拢
-
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         float fi = float(i);
-        // 光源沿顶部一字排开
-        float sx = (fi + 0.5) / 6.0 * (res.x / H) + 0.06 * sin(t * 0.21 + fi * 1.7);
-        float2 o = float2(sx, -0.06);
-        // 方向：朝下方 + 轻微向歌词中心偏（convergeAmt 越大偏得越多）
-        float2 target = mix(float2(sx, 1.2), focus, 0.25 + 0.45 * convergeAmt);
-        float2 dirRaw = target - o;
-        float dl = max(length(dirRaw), 0.001);
-        float2 dir = dirRaw / dl;
-        // 轻微摆动
-        float sway = 0.05 * sin(t * 0.33 + fi * 2.1 + u_beat * 1.2);
-        dir = float2(dir.x * cos(sway) - dir.y * sin(sway), dir.x * sin(sway) + dir.y * cos(sway));
-
-        float halfW = 0.02 + 0.012 * vhHash11(fi + 1.0);
-        float tanSpread = 0.015 + 0.02 * vhHash11(fi + 7.0);
-        float softness = 0.55;
-        float beamLen = 1.6;
-        float streakAmt = 0.55;
-        float streakFreq = 6.0 + 3.0 * vhHash11(fi + 3.0);
-        float streakPhase = t * 0.15 + fi * 2.3;
-        float inten = (0.55 + 0.45 * u_energy) * (0.75 + 0.25 * sin(t * 0.42 + fi * 1.3));
-
-        float2 m = vhBeam(p, o, dir, halfW, tanSpread, softness, beamLen, streakAmt, streakFreq, streakPhase, inten);
-        beamSum += m.x;
-
-        // 光束色：主体暖白金（accent），边缘偏 primary/secondary 氛围
-        float3 beamCol = mix(u_cAccent, float3(1.0, 0.96, 0.88), 0.55);
-        beamCol = mix(beamCol, u_cSecondary, 0.22 + 0.12 * sin(fi * 0.9));
-        light += beamCol * m.x;
+        // 角度从 apex 向下呈扇形散开（-0.62 .. +0.62 弧度）
+        float ang = -0.62 + 1.24 * (fi + 0.5) / 7.0 + 0.03 * sin(t * 0.31 + fi * 2.3);
+        float2 dir = float2(sin(ang), cos(ang));
+        float2 d = p - apex;
+        float along = dot(d, dir);
+        if (along <= 0.0) continue;
+        float perp = abs(d.x * dir.y - d.y * dir.x);
+        // 光束随距离变宽（扇形发散）
+        float hw = 0.030 + along * 0.16;
+        float s = perp / hw;
+        float edge = 1.0 - smoothstep(0.55, 1.0, s);
+        // 核心亮、边缘暗
+        float core = exp(-s * s * 3.2);
+        // 体积：沿距离指数衰减；噪声流动让光束「通透有尘埃」
+        float n = 0.55 + 0.45 * (0.5 + 0.5 * sin(dot(d, dir) * 22.0 - t * 1.6 + fi * 3.1)
+                                 + 0.5 * sin(d.x * 19.0 + t * 1.1 + fi));
+        float fall = exp(-along * 0.95) * smoothstep(0.0, 0.10, along);
+        float inten = (0.62 + 0.38 * u_energy) * (0.8 + 0.2 * sin(t * 0.5 + fi * 1.7));
+        float b = edge * core * n * fall * inten;
+        beamSum += b;
+        // 颜色：核心亮金 #FFD98A → 边缘暖橙
+        float3 bcol = mix(float3(1.00, 0.70, 0.28), float3(1.00, 0.86, 0.52), clamp(core * 1.5, 0.0, 1.0));
+        bcol = mix(bcol, u_cAccent, 0.18);
+        light += bcol * b;
     }
-    // 丁达尔：只有经过烟时才可见
-    light *= (0.10 + 0.90 * density) * (1.0 + 0.35 * u_bass);
+    light *= 1.0 + 0.28 * u_bass;
 
-    // ===== 文字光盾 / 背光环（在歌词正后方） =====
-    float2 sh = float2(res.x / H * 0.5, 0.52);
-    float2 sd = p - sh;
-    float sr = length(sd * float2(1.0, 1.25));
-    float halo = exp(-sr * 11.0) * (0.35 + 0.65 * u_shieldAmt);
-    float corona = exp(-sr * 4.2) * 0.20 * (0.4 + 0.6 * u_energy);
-    light += (u_cAccent * 0.9 + float3(1.0, 0.95, 0.82) * 0.5) * halo;
-    light += u_cSecondary * corona;
-    // 环形冲击波（换句瞬间触发，u_shock 1→0 衰减）
-    if (u_shock > 0.001) {
-        float ringR = (1.0 - u_shock) * 0.42;
-        float ring = exp(-abs(sr - ringR) * 46.0) * u_shock;
-        light += (u_cAccent * 0.8 + float3(1.0)) * ring * 0.9;
-    }
-
-    // ===== 底部焦散波光 + 水面倒影感 =====
-    float caustic = vhCaustic(p, t * 0.55 + 23.0);
-    float floorMask = smoothstep(0.62, 1.02, p.y + 0.12 * sin(p.x * 5.0 + t * 0.3));
-    light += u_cPrimary * caustic * floorMask * 0.35 * (0.6 + 0.4 * u_energy);
-
-    // ===== 光源顶部 bloom 眩光 =====
-    float2 gp = float2(p.x - res.x / H * 0.5, p.y + 0.10);
-    float gd = length(gp);
-    float glare = exp(-gd * 5.0) * 0.35 + exp(-gd * gd * 22.0) * 0.55;
-    float streak = exp(-abs(gp.y) * 70.0) * exp(-abs(gp.x) * 5.0) * 0.35;
-    light += (u_cAccent * 1.1 + float3(1.0)) * (glare + streak) * (0.35 + 0.3 * u_energy);
-
-    // ===== 漂浮微尘 bokeh =====
-    for (int k = 0; k < 10; k++) {
+    // ===== 底部淡金雾 + 金色微尘 bokeh =====
+    float floorFog = exp(-abs(p.y - 1.02) * 3.4) * 0.30;
+    float nf = 0.55 + 0.45 * vhNoise2(float2(p.x * 3.2, p.y * 5.0 - t * 0.35));
+    light += float3(0.95, 0.70, 0.32) * floorFog * nf * (0.6 + 0.4 * u_energy);
+    for (int k = 0; k < 14; k++) {
         float fk = float(k);
-        float2 cp = float2(vhHash11(fk * 7.31 + 2.0) * res.x / H, fract(vhHash11(fk * 3.17 + 5.0) + t * 0.006));
+        float2 cp = float2(vhHash11(fk * 7.31 + 2.0) * asp, fract(vhHash11(fk * 3.17 + 5.0) + t * 0.005) * 1.35 + 0.15);
         float2 dd = p - cp;
-        float r = 0.008 + 0.012 * vhHash11(fk * 11.3);
-        float glowDot = exp(-length(dd) / r);
-        light += u_cAccent * glowDot * 0.10 * (0.5 + 0.5 * sin(t * 1.1 + fk * 2.0));
+        float rr = 0.006 + 0.010 * vhHash11(fk * 11.3);
+        float glowDot = exp(-length(dd) / rr);
+        light += float3(1.0, 0.82, 0.42) * glowDot * 0.16 * (0.5 + 0.5 * sin(t * 1.1 + fk * 2.0));
     }
+
+    // ===== 歌词正后方的柔金 corona 光晕 + 冲击波环 =====
+    float2 sh = float2(asp * 0.5, 0.52);
+    float2 sd = p - sh;
+    float sr = length(sd * float2(1.0, 1.55));
+    float corona = exp(-sr * 6.5) * (0.30 + 0.55 * u_shieldAmt);
+    light += float3(1.0, 0.84, 0.46) * corona * 0.9;
+    light += u_cSecondary * exp(-sr * 2.6) * 0.10 * (0.4 + 0.6 * u_energy);
+    if (u_shock > 0.001) {
+        float ringR = (1.0 - u_shock) * 0.44;
+        float ring = exp(-abs(sr - ringR) * 44.0) * u_shock;
+        light += (float3(1.0, 0.86, 0.55) + u_cAccent * 0.7) * ring * 1.1;
+    }
+
+    // ===== 顶部光源 bloom =====
+    float2 gp = p - apex;
+    float gd = length(gp);
+    light += float3(1.0, 0.88, 0.55) * exp(-gd * 4.2) * 0.55 * (0.5 + 0.5 * u_energy);
 
     col += light;
 
-    // 保持色相压缩（lightFieldShader 尾部）
+    // 色调映射：保持高对比（黑的地方黑得下去）
     float peak = max(max(col.r, col.g), col.b);
-    float mapped = 1.0 - exp(-peak);
+    float mapped = 1.0 - exp(-peak * 1.35);
     float3 c = peak > 0.00001 ? col / peak * mapped : float3(0.0);
-    c = mix(c, float3(mapped), 0.3 * mapped * mapped * mapped);
+    c = mix(c, float3(mapped), 0.25 * mapped * mapped * mapped);
     c += (vhHash12(fragCoord) - 0.5) / 255.0;
     c = clamp(c, 0.0, 1.0);
 
-    // 垂直渐隐暗场：底部压暗让文字更亮
-    c *= 1.0 - 0.28 * smoothstep(0.72, 1.05, p.y);
     return half4(half3(c), 1.0);
 }
 """
@@ -323,15 +309,10 @@ fun VolumetricHaloStage(
         val h = constraints.maxHeight.toFloat()
 
         val curText = lines.getOrNull(idx)?.text ?: ""
+        // 字号按宽度自适应撑满：初测 52sp，宽了就步进缩，直到 fits maxW（0.88w）
         val layout: TextLayoutResult? = remember(idx, w, h) {
             if (curText.isBlank()) null
-            else runCatching {
-                measurer.measure(
-                    text = curText,
-                    style = TextStyle(fontWeight = FontWeight.Black, fontSize = 30.sp),
-                    maxLines = 2,
-                )
-            }.getOrNull()
+            else runCatching { vhMeasure(measurer, curText, w, h) }.getOrNull()
         }
 
         val shader = remember { runCatching { RuntimeShader(VH_AGSL) }.getOrNull() }
@@ -403,6 +384,33 @@ fun VolumetricHaloStage(
     }
 }
 
+/** 字号自适应：从 52sp（密度无关的 dp 值）起，宽了就 ×0.9 缩到 0.88w 内。 */
+private fun vhMeasure(
+    measurer: TextMeasurer,
+    text: String,
+    w: Float,
+    h: Float,
+): TextLayoutResult {
+    val maxW = w * 0.88f
+    var sp = 52f
+    var lay = measurer.measure(
+        text = text,
+        style = TextStyle(fontWeight = FontWeight.Black, fontSize = sp.sp),
+        maxLines = 2,
+    )
+    var guard = 0
+    while (lay.size.width > maxW && sp > 22f && guard < 20) {
+        sp *= 0.90f
+        lay = measurer.measure(
+            text = text,
+            style = TextStyle(fontWeight = FontWeight.Black, fontSize = sp.sp),
+            maxLines = 2,
+        )
+        guard++
+    }
+    return lay
+}
+
 private fun DrawScope.vhDrawLyrics(
     layout: TextLayoutResult,
     line: LyricLine,
@@ -435,24 +443,30 @@ private fun DrawScope.vhDrawLyrics(
     val left = cx - dw / 2f
     val top = cy - dh / 2f + riseY
 
-    // 未唱：半透明白玉
+    // 未唱：半透明冷白（加暗投影保证在金光上可读）
     drawText(
         textLayoutResult = layout,
-        color = Color(0xFFF3EFE0).copy(alpha = 0.38f * alphaBase),
-        topLeft = Offset(left, top),
-        alpha = 0.38f * alphaBase,
+        color = Color(0xFF0A0A12).copy(alpha = 0.55f * alphaBase),
+        topLeft = Offset(left + 2.5f, top + 3.0f),
+        alpha = 0.55f * alphaBase,
     )
-    // 已唱：炽亮暖金/纯白 — clipRect 按 sweepOverallProgress 裁切
+    drawText(
+        textLayoutResult = layout,
+        color = Color(0xFFDDE3EE).copy(alpha = 0.78f * alphaBase),
+        topLeft = Offset(left, top),
+        alpha = 0.78f * alphaBase,
+    )
+    // 已唱：炽亮暖白金 — clipRect 按 sweepOverallProgress 裁切
     val sweep = LyricStageMath.sweepOverallProgress(line, posMs).coerceIn(0f, 1f)
     if (sweep > 0.001f) {
         val clipW = (dw * sweep).coerceAtMost(dw)
         clipRect(left = left, top = top, right = left + clipW, bottom = top + dh) {
-            // 多层外发光：低透明度大范围
+            // 多层外发光：低透明度大范围（画在字芯之前、向外偏移）
             drawText(
                 textLayoutResult = layout,
-                color = Color(0xFFFFE9B0).copy(alpha = 0.28f * (0.6f + 0.4f * energy)),
+                color = Color(0xFFFFE9B0).copy(alpha = 0.30f * (0.6f + 0.4f * energy)),
                 topLeft = Offset(left - 4f, top - 4f),
-                alpha = 0.28f * (0.6f + 0.4f * energy),
+                alpha = 0.30f * (0.6f + 0.4f * energy),
             )
             drawText(
                 textLayoutResult = layout,
@@ -460,9 +474,10 @@ private fun DrawScope.vhDrawLyrics(
                 topLeft = Offset(left - 2f, top - 2f),
                 alpha = 0.45f,
             )
+            // 字芯：单份不透明暖白金
             drawText(
                 textLayoutResult = layout,
-                color = Color(0xFFFFFFFF),
+                color = Color(0xFFFFF7E2),
                 topLeft = Offset(left, top),
             )
         }

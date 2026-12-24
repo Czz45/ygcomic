@@ -484,34 +484,52 @@ fun CyberFractalStage(
                 drawText(nextLay, color = Color(0xFFA8F0FF).copy(alpha = 0.48f), topLeft = Offset(pxx, pyy))
             }
 
-            // current lyric — neon tube letters, per-word charge-up with a small elastic bounce
+            // current lyric — crisp filled core + soft neon glow behind it.
+            // 稳态：只画一份 100% 不透明字芯（FILL），外圈用低透明度 FILL 光晕；
+            // 横向撕裂 / RGB 重影只在换句后前 0.4s 或节拍重击瞬间短暂出现。
             val block = pl?.block
             if (block != null && curLine != null) {
                 val blockLeft = (w - block.width) / 2f
                 val blockTop = topY
+                // 换句后的短暂 glitch 窗口（0 → 1），迅速衰减
+                val burst = if (curLine != null) {
+                    val sinceBegin = (posMs - curLine.beginMs).coerceAtLeast(0L).toFloat()
+                    (1f - (sinceBegin / 400f).coerceIn(0f, 1f)).let { it * it }
+                } else 0f
+                // 节拍重击瞬间（偶发短促信号脉冲，<80ms）
+                val beatPulse = if (beat > 0.86f) ((beat - 0.86f) / 0.14f).coerceIn(0f, 1f) else 0f
                 for (wd in block.words) {
                     val wp = LyricEffectMath.wordProgress(LyricWord(wd.startMs, wd.durMs, wd.text), posMs).coerceIn(0f, 1f)
                     val tx = blockLeft + wd.left
                     val ty = blockTop + wd.top
                     val hh = wd.layout.size.height.toFloat()
                     if (wp <= 0.001f) {
-                        // not yet sung: dim violet neon outline, still readable
-                        drawText(wd.layout, color = Color(0xFF8F79FF).copy(alpha = 0.55f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.050f))
-                        drawText(wd.layout, color = Color(0xFF2B2158).copy(alpha = 0.58f), topLeft = Offset(tx, ty))
+                        // 未唱：暗紫霓虹描边 + 半透字芯（可读）
+                        drawText(wd.layout, color = Color(0xFFFF5CD0).copy(alpha = 0.16f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.10f))
+                        drawText(wd.layout, color = Color(0xFF9D8CFF).copy(alpha = 0.80f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.030f))
+                        drawText(wd.layout, color = Color(0xFF3A2F70).copy(alpha = 0.85f), topLeft = Offset(tx, ty))
                     } else {
                         val sc = 1f + 0.10f * cyEaseOutBack(wp) * (1f - wp)
                         val pcx = tx + wd.layout.size.width / 2f
                         val pcy = ty + hh / 2f
                         scale(sc, sc, pivot = Offset(pcx, pcy)) {
-                            if (energy > 0.55f) {
-                                val sd = 1f + 2.2f * energy
-                                drawText(wd.layout, color = Color(0xFFFF2E63).copy(alpha = 0.22f), topLeft = Offset(tx - sd, ty))
-                                drawText(wd.layout, color = Color(0xFF2EF2FF).copy(alpha = 0.22f), topLeft = Offset(tx + sd, ty))
+                            // 外圈霓虹辉光：只在字芯之前画，低透明度宽描边 —— 不填字腔
+                            drawText(wd.layout, color = neonB.copy(alpha = 0.20f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.30f))
+                            drawText(wd.layout, color = neonC.copy(alpha = 0.26f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.14f))
+                            drawText(wd.layout, color = neonB.copy(alpha = 0.42f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.055f))
+
+                            // 短暂 glitch 重影（换句 / 节拍重击）
+                            val g = maxOf(burst, beatPulse * 0.6f)
+                            if (g > 0.05f) {
+                                val sd = 2f + 10f * g
+                                drawText(wd.layout, color = Color(0xFFFF2E63).copy(alpha = 0.45f * g), topLeft = Offset(tx - sd, ty))
+                                drawText(wd.layout, color = Color(0xFF2EF2FF).copy(alpha = 0.45f * g), topLeft = Offset(tx + sd, ty))
                             }
-                            drawText(wd.layout, color = neonB.copy(alpha = 0.14f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.34f))
-                            drawText(wd.layout, color = neonB.copy(alpha = 0.46f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = hh * 0.14f))
-                            drawText(wd.layout, color = neonA, topLeft = Offset(tx, ty))
-                            drawText(wd.layout, color = Color.White.copy(alpha = 0.80f), topLeft = Offset(tx, ty))
+
+                            // 字芯：单份 100% 不透明 FILL —— 清晰锐利
+                            drawText(wd.layout, color = Color(0xFFEAFEFF), topLeft = Offset(tx, ty))
+                            // 微弱内亮（同位置同色，不偏移，不加宽）
+                            drawText(wd.layout, color = Color.White.copy(alpha = 0.35f), topLeft = Offset(tx, ty))
                         }
                     }
                 }
