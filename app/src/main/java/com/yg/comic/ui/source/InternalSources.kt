@@ -15,6 +15,7 @@ internal enum class InternalSourcePack(val label: String, val assets: Set<String
     FANQIE("番茄小说 · 独立源", setOf("fanqie_sources.json")),
     FANQIE_AUDIO("番茄听书 · 独立源", setOf("fanqie_audio_sources.json")),
     QIMAO("七猫小说 · 独立源", setOf("qimao_sources.json")),
+    COMMUNITY("社区精选 · 实测书源", setOf("community_verified_sources.json")),
     MIHON("Mihon · 内置扩展", setOf(
         "mihon_extensions.json", "mihon_builtin/baozimhorg-v1.6.39.apk",
         "mihon_builtin/dm5-v1.6.4.apk", "mihon_builtin/kaobeimanhua-v1.6.1.apk",
@@ -130,6 +131,8 @@ internal fun planInternalSync(
     return InternalSyncPlan(inserts, updates, deleteIds)
 }
 
-/** 收集所有「包管理源」的 id（插件卸载/失效时用于清理；用户自有源不在其列）。 */
+/** 收集所有「插件包管理源」的 id（插件卸载/失效时用于清理；本体内置的社区精选包 builtin://community 与用户自有源不在其列）。 */
 internal fun bundleManagedSourceIds(existing: List<BookSourceEntity>): List<Long> =
-    existing.filter { isBundleManagedSubscription(it.subscribeUrl) }.map { it.id }
+    existing.filter {
+        isBundleManagedSubscription(it.subscribeUrl) && it.subscribeUrl != "builtin://community"
+    }.map { it.id }

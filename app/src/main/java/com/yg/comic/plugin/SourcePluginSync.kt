@@ -47,9 +47,15 @@ internal object SourcePluginSync {
                 } ?: return@withContext SyncResult(true, false, null, "插件资产复制失败")
                 // 每次 Ready 都做一次增量对账：升级后旧分组/死源会在一次同步内被清理，且幂等不重复。
                 val packs = internalSourcePacks(store)
-                val outcome = if (packs.isEmpty()) null else importInternalSourcePacks(context, repo, store, packs)
+                val pluginOutcome = if (packs.isEmpty()) null else importInternalSourcePacks(context, repo, store, packs)
+                // 社区精选在本体 assets 内，不随插件卸载清理；装了插件时也要从本体同步一次。
+                val builtin = SourcePluginManager.builtinAssetStore()
+                val community = internalSourcePacks(builtin)
+                    .filterTo(mutableSetOf()) { it == com.yg.comic.ui.source.InternalSourcePack.COMMUNITY }
+                val communityOutcome = if (community.isEmpty()) null else importInternalSourcePacks(context, repo, builtin, community)
+                val outcome = mergeOutcomes(pluginOutcome, communityOutcome)
                 if (needImport) SourcePluginManager.markImported(info.versionCode)
-                SyncResult(true, needImport, outcome)
+                SyncResult(true, needImport || communityOutcome != null, outcome)
             }
         }
     }
@@ -61,14 +67,27 @@ internal object SourcePluginSync {
      */
     private suspend fun reconcileWithoutPlugin(context: Context, repo: BookRepository): SyncResult {
         SourcePluginManager.clearImported()
+        // 先清插件专属包管理的源（builtin://community 不在清理范围，保留本体内置社区精选）。
+        val deleted = purgePluginManagedSources(repo)
         val builtin = SourcePluginManager.builtinAssetStore()
         val packs = internalSourcePacks(builtin)
-        return if (packs.isEmpty()) {
-            val deleted = purgePluginManagedSources(repo)
-            SyncResult(detected = false, imported = deleted > 0, outcome = ImportOutcome(0, 0, 0, deleted = deleted))
-        } else {
-            val outcome = importInternalSourcePacks(context, repo, builtin, packs)
-            SyncResult(detected = false, imported = true, outcome = outcome)
+        if (packs.isEmpty()) {
+            return SyncResult(detected = false, imported = deleted > 0, outcome = ImportOutcome(0, 0, 0, deleted = deleted))
         }
+        val imported = importInternalSourcePacks(context, repo, builtin, packs)
+        val outcome = imported.copy(deleted = imported.deleted + deleted)
+        return SyncResult(detected = false, imported = true, outcome = outcome)
+    }
+
+    private fun mergeOutcomes(a: ImportOutcome?, b: ImportOutcome?): ImportOutcome? {
+        if (a == null) return b
+        if (b == null) return a
+        return ImportOutcome(
+            added = a.added + b.added,
+            kept = a.kept + b.kept,
+            failed = a.failed + b.failed,
+            updated = a.updated + b.updated,
+            deleted = a.deleted + b.deleted,
+        )
     }
 }

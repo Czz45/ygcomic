@@ -86,7 +86,7 @@ fun originTypeOf(subscribeUrl: String): String = when {
  * 会随包版本升级被覆盖、被清理；用户自己添加/导入的源（subscribeUrl 为空或用户自己的订阅、
  * 以及 mihon://installed、mihon://<包名>、mihon://store-all 等用户操作产生的行）一律不在此列，永不覆盖/删除。
  */
-val BUNDLE_SUBSCRIPTIONS: Set<String> = setOf("builtin://premium", "builtin://yiciyuan", "builtin://fanqie", "builtin://fanqieaudio", "builtin://qimao", "mihon://builtin")
+val BUNDLE_SUBSCRIPTIONS: Set<String> = setOf("builtin://premium", "builtin://yiciyuan", "builtin://fanqie", "builtin://fanqieaudio", "builtin://qimao", "builtin://community", "mihon://builtin")
 
 fun isBundleManagedSubscription(subscribeUrl: String): Boolean = subscribeUrl in BUNDLE_SUBSCRIPTIONS
 

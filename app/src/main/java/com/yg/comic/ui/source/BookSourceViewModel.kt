@@ -535,8 +535,12 @@ class BookSourceViewModel(
         _message.value = "正在导入 ${pack.label}…"
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // 统一走“当前源资产来源”：装了源插件读插件目录，否则读内置 assets
-                val store = com.yg.comic.plugin.SourcePluginManager.activeAssetStore()
+                // 社区精选始终读本体内置 assets；其余包统一走“当前源资产来源”（优先源插件）。
+                val store = if (pack == InternalSourcePack.COMMUNITY) {
+                    com.yg.comic.plugin.SourcePluginManager.builtinAssetStore()
+                } else {
+                    com.yg.comic.plugin.SourcePluginManager.activeAssetStore()
+                }
                 require(pack in internalSourcePacks(store)) { "当前安装包缺少这组书源" }
                 val outcome = importInternalSourcePacks(repo.appContext, repo, store, setOf(pack))
                 _message.value = "已新增 ${outcome.added} 个、更新 ${outcome.updated} 个、清理 ${outcome.deleted} 个，保留原有 ${outcome.kept} 个" +
