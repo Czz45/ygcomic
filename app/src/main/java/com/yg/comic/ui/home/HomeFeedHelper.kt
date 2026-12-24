@@ -5,12 +5,8 @@ import com.yg.comic.data.ORIGIN_FANQIE_AUDIO
 import com.yg.comic.data.originTypeOf
 import com.yg.comic.source.SearchBook
 import com.yg.comic.source.fanqie.FanqieAudioProvider
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.coroutines.coroutineContext
 
 /**
  * 368 首页「听书 / 漫画」封面推荐流的轻量数据装配（纯数据、无 Compose 依赖）。
@@ -49,34 +45,11 @@ object HomeFeedHelper {
 
     /**
      * 【合并替换点 — 番茄听书推荐流唯一入口】
-     * 书源工程师在 `FanqieAudioProvider.kt` 落地 `recommendBooks(category: String? = null, limit: Int = 30)` 后，
-     * 合并时把本函数体替换为调用该方法即可（注意按其返回模型映射为 `SearchBook`）。
-     *
-     * 当前实现：走 `FanqieAudioProvider.search`（内部已用 toneinfo 的 audio_tones[].abook_id 过滤，只有带真人音色音频的书才返回），
-     * 再按书名去重（同一本书多个音色只留一张卡）、最多补抓第 2 页凑满 limit。
+     * 368 合并：直接走 [FanqieAudioProvider.recommendBooks]（推荐榜 + 热榜 / 分类搜，内部已用 toneinfo 过滤有声书），
+     * bookUrl 的 `fya:r:...` / `fya:t:...` 原样透传。
      */
     suspend fun loadFanqieAudioRecommend(category: String?, limit: Int = 30): List<SearchBook> =
-        withContext(Dispatchers.IO) {
-            val kw = category?.trim().takeUnless { it.isNullOrEmpty() || it == "精选" } ?: "玄幻"
-            val page1 = FanqieAudioProvider.search(FANQIE_AUDIO_JSON, kw, 1).getOrThrow()
-            val merged = LinkedHashMap<String, SearchBook>()
-            fun addAll(list: List<SearchBook>) {
-                for (b in list) {
-                    // 双保险：只保留 fya: 音频书地址，且书名非空
-                    if (!b.bookUrl.startsWith("fya:") || b.name.isBlank()) continue
-                    val key = b.name.trim().lowercase()
-                    if (!merged.containsKey(key)) merged[key] = b
-                    if (merged.size >= limit) return
-                }
-            }
-            addAll(page1)
-            if (merged.size < limit) {
-                coroutineContext.ensureActive()
-                val page2 = runCatching { FanqieAudioProvider.search(FANQIE_AUDIO_JSON, kw, 2).getOrThrow() }.getOrDefault(emptyList())
-                addAll(page2)
-            }
-            merged.values.take(limit)
-        }
+        FanqieAudioProvider.recommendBooks(category, limit)
 
     /** 解析 Legado exploreUrl 分类（与 HomeViewModel 同规则），供胶囊分类栏使用。 */
     fun parseExploreCategories(json: String): List<ExploreCategory> = try {
