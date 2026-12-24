@@ -1,8 +1,8 @@
 {
-  "size": 38784524,
-  "version": "0.1.371",
-  "code": 371,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.371/YGComic-0.1.371-release.apk",
-  "sha256": "5d3e3df810f2cf8278f1984fd1d743fe25881dcb3f2026b33d1ebe6546ea86d3",
-  "notes": "## 0.1.371（测试版）\n\n- 11 个歌词舞台全部按 Zilux2 原版源码直译：磨砂滚动（默认）、AM 样式、黑胶唱片、零散、重合、3D 房间、文闪、纯字、拼合、糖果飞行、像素旅途；去掉歌词圆角卡片框\n- 真全屏铺满 + 顶栏/底部播放条悬浮 4 秒自动隐藏，点屏幕唤出\n- 按用户要求本次跳过单测与模拟器截图验收\n"
+  "size": 38928083,
+  "version": "0.1.372",
+  "code": 372,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.372/YGComic-0.1.372-release.apk",
+  "sha256": "2df5c0d4aaad59ed29cb452d7476430c17ccf0fbb34b87204534dff4910f9edc",
+  "notes": "0.1.372 测试版：新增 6 套 GPU 舞台歌词特效（星尘银河/丁达尔圣光/流麻闪粉/月落星阶/失真频道/霓虹分形），歌词页共 17 种特效可选。"
 }
