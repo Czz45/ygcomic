@@ -637,8 +637,11 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
         val entity = if (isFanqie) HomeFeedHelper.fanqieAudioEntity(allSources) else src!!
         val sourceKey = if (isFanqie) "fanqie" else "src:${entity.id}"
         val cat = categoryKey?.takeIf { it.isNotBlank() } ?: run {
-            if (isFanqie) _audioFeedCat.value
-            else audioSourceCategories(entity).firstOrNull()?.url ?: HomeFeedHelper.AUDIO_CATEGORIES.first()
+            if (isFanqie) {
+                // 从其它源的分类 URL 切回番茄听书时，不能拿上一个源的 URL 当番茄搜索词，须回落到合法分类关键词
+                _audioFeedCat.value.takeIf { prev -> HomeFeedHelper.AUDIO_CATEGORIES.contains(prev) }
+                    ?: HomeFeedHelper.AUDIO_CATEGORIES.first()
+            } else audioSourceCategories(entity).firstOrNull()?.url ?: HomeFeedHelper.AUDIO_CATEGORIES.first()
         }
         _audioFeedKey.value = sourceKey
         _audioFeedCat.value = cat
