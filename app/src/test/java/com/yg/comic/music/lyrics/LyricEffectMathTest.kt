@@ -83,8 +83,8 @@ class LyricEffectMathTest {
         assertEquals(11, LyricEffect.entries.size)
         assertEquals(11, LyricEffect.entries.map { it.key }.toSet().size)
         assertEquals(11, LyricEffect.entries.map { it.label }.toSet().size)
-        assertEquals(LyricEffect.CLASSIC, LyricEffect.byKey(null))
-        assertEquals(LyricEffect.CLASSIC, LyricEffect.byKey("nope"))
-        assertEquals(LyricEffect.NEON, LyricEffect.byKey("neon"))
+        assertEquals(LyricEffect.FROSTED_SCROLL, LyricEffect.byKey(null))
+        assertEquals(LyricEffect.FROSTED_SCROLL, LyricEffect.byKey("nope"))
+        assertEquals(LyricEffect.VINYL, LyricEffect.byKey("vinyl"))
     }
 }
