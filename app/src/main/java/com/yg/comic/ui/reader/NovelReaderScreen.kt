@@ -571,22 +571,21 @@ private fun NovelReaderContent(
     val scrollBlocks = remember(rawText, chapters, currentChapterIndex) {
         if (settingsLoaded && rawText.isNotBlank() && chapters.isNotEmpty()) {
             val ch = chapters[currentChapterIndex.coerceIn(0, chapters.size - 1)]
-            val chText = TxtLive.chapterText(rawText, ch)
+            val fullChText = TxtLive.chapterText(rawText, ch).replace("\r\n", "\n").replace("\r", "\n")
+            val chText = TxtLive.stripLeadingChapterTitle(fullChText, ch.title)
+            // 正文段在整章原文里的偏移基准：剥掉标题行后，后续正文起点要加回标题行长度。
+            val bodyOffset = fullChText.length - chText.length
             val paras = TxtLive.toParagraphs(chText, autoPara = true)
-            val tNorm = ch.title.replace("\u3000", " ").trim()
-            val firstNorm = paras.firstOrNull()?.replace("\u3000", " ")?.trim()
-            val dropFirst = firstNorm != null && (firstNorm == tNorm || (tNorm.isNotEmpty() && firstNorm.contains(tNorm)))
-            // 逐段累计字符偏移：正文段从 chText 里顺序找位置。标题段偏移记 0。
+            // 逐段累计字符偏移：正文段从正文原文里顺序找位置。标题段偏移记 0。
             val out = ArrayList<Pair<String, Boolean>>()
             val starts = ArrayList<Int>()
             if (ch.title.isNotBlank()) { out.add(ch.title to true); starts.add(0) }
             var cursor = 0
-            paras.forEachIndexed { i, para ->
-                if (dropFirst && i == 0) { cursor = chText.indexOf(para, cursor).let { if (it < 0) cursor else it + para.length }; return@forEachIndexed }
+            paras.forEach { para ->
                 val idx = chText.indexOf(para, cursor)
-                val start = if (idx >= 0) idx else cursor
-                out.add(para to false); starts.add(start)
-                cursor = start + para.length
+                val localStart = if (idx >= 0) idx else cursor
+                out.add(para to false); starts.add(bodyOffset + localStart)
+                cursor = localStart + para.length
             }
             out to starts
         } else emptyList<Pair<String, Boolean>>() to emptyList<Int>()
@@ -1474,15 +1473,7 @@ private fun paginateChapterLaidOut(
     measure: (String, Boolean, Boolean) -> TextLayoutResult,
     display: (raw: String, indent: Boolean) -> String,
 ): List<NovelPage> {
-    val paragraphs = TxtLive.toParagraphs(chapterRaw, autoPara = true)
-    // chapterText 取出的章文本通常已包含「章节标题」这一行，toParagraphs 会把它解析成第 1 段。
-    // 若再把 title 单独作为 block0 传入，标题会出现两次（一份放大=title，一份普通=正文首段），
-    // 表现为屏幕上同一标题叠两份。这里：首段与 title 实质相同则剔出、仅用 title 作标题块。
-    val tNorm = title.replace("\u3000", " ").trim()
-    val firstNorm = paragraphs.firstOrNull()?.replace("\u3000", " ")?.trim()
-    val body = if (firstNorm != null && (firstNorm == tNorm || (tNorm.isNotEmpty() && firstNorm.contains(tNorm)))) {
-        paragraphs.drop(1)
-    } else paragraphs
+    val body = TxtLive.toParagraphs(TxtLive.stripLeadingChapterTitle(chapterRaw, title), autoPara = true)
     val layout = ReaderChapterLayout.build(title, body, spec, measure, display)
     if (layout.pages.isEmpty()) {
         // 空章：至少给一页显示标题（readerPage 为空，PageText 走纯文本兜底）。

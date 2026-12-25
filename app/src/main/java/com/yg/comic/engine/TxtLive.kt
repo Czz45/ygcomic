@@ -151,6 +151,27 @@ object TxtLive {
         return last in "。！？…”』」》】）!?.\"'"
     }
 
+    /**
+     * 去掉章节正文开头那一行章节标题，避免阅读器单独渲染标题时重复。
+     *
+     * 注意：只在分段前剥离开头的标题行，绝不按“首段包含标题”去删分段后的第一段——
+     * 网络正文首段通常没有全角缩进，而标题行末尾又没有句末标点，toParagraphs 会把
+     * 标题和第一段合并成一段；若之后按 contains(title) 整段删掉，第一段正文也会一起消失。
+     *
+     * 兼容目录标题带卷名前缀（如「第三卷 扬名修魔海 第一百四十一章 斗邪派」）：
+     * 第一行规范化后等于标题或包含标题，就剥离整行；第一行不是标题时原样返回。
+     */
+    fun stripLeadingChapterTitle(raw: String, title: String): String {
+        val normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+        val tNorm = title.replace("\u3000", " ").trim()
+        if (tNorm.isEmpty()) return normalized
+        val nl = normalized.indexOf('\n')
+        val firstLine = if (nl >= 0) normalized.substring(0, nl) else normalized
+        val firstNorm = firstLine.replace("\u3000", " ").trim()
+        if (firstNorm != tNorm && !firstNorm.contains(tNorm)) return normalized
+        return if (nl >= 0) normalized.substring(nl + 1) else ""
+    }
+
     /** 章节内的纯文本（用于取段落） */
     fun chapterText(text: String, chapter: Chapter): String =
         text.substring(chapter.start.coerceIn(0, text.length), chapter.end.coerceIn(0, text.length))
