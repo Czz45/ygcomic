@@ -4,10 +4,10 @@
 
 - **来源仓库**：`https://github.com/ShaoZhige/Mineradio-paused`（分支 `Tauri`，维护延续版 v3.3.0；仓库整体 GPL-3.0）
 - **许可证**：**AGPL-3.0**（`docs/THIRD_PARTY_PORTS.md:185-217` 明确「流光」/「商籁」以 AGPL-3.0 提供，视觉语言、镜头模型与时序参数源自 `chthollyphile/folia-major` 0.7.27，commit `77d52a3168ab2608174d2e5ad6d51b7bc8befd11`，未复制 Folia 上游源码、shader、字体或资产）
-- **原版文件（按原样拷贝，未改动视觉代码）**：
+- **原版文件（除 378 的星河可见性修复外未改动视觉代码）**：
   - `app/src/main/assets/liuguang/js/16-folia-classic-lyrics.js` ← `public/js/modules/02-visual/16-folia-classic-lyrics.js`（AGPL-3.0，镜头模型、逐词三态、时序、光环）
   - `app/src/main/assets/liuguang/js/17-cjk-word-segmenter.js` ← `public/js/modules/02-visual/17-cjk-word-segmenter.js`（jieba 词典 DAG 中文按词分词）
-  - `app/src/main/assets/liuguang/js/03-lyrics-star-river.js` ← `public/js/modules/02-visual/03-lyrics-star-river.js`（5 泳道星河粒子 WebGL 着色器）
+  - `app/src/main/assets/liuguang/js/03-lyrics-star-river.js` ← `public/js/modules/02-visual/03-lyrics-star-river.js`（5 泳道星河粒子 WebGL 着色器；378 为 Three.js r128 补零值 `position` 占位属性，并在竖屏/窄屏按相机可见范围调整星河宽高，着色器与逐词高光/节拍逻辑未改）
   - `app/src/main/assets/liuguang/css/lyrics.css` ← `public/css/lyrics.css`（`#folia-classic-lyrics` 全部样式与关键帧）
   - `app/src/main/assets/liuguang/vendor/three.r128.min.js`（Three.js r128，MIT）
   - `app/src/main/assets/liuguang/vendor/jieba-dict.txt.gz`（精简 jieba 词典，MIT）
@@ -17,7 +17,8 @@
 - **注册入口**：`LyricEffects.kt` `LIUGUANG("liuguang", "流光", ...)` + `LyricsScreen.kt:425` `LiuguangPortStage(...)`
 - **实现范围与诚实说明**：
   - 376 版已删除 375 的 Compose 近似实现（`StageLiuguang.kt`），改为 WebView 原版渲染页，逐词发光/扫光、随机机位、换行镜头过渡、星河粒子着色器均 1:1 原版执行。
-  - 原版 `fx` 全局取值器默认参数与原版一致（glow strength 0.28、motion float、字距 0、镜头缩放 1），未接 FX 面板的自定义滑杆与 smooth/glass/shine/glitch 变体；星河粒子不接原版运行时画质预算/深度省电模块，按屏幕面积缩放基础粒子数（420 × 0.55–1.15）。
+  - 原版 `fx` 全局取值器默认参数与原版一致（glow strength 0.28、motion float、字距 0、镜头缩放 1），未接 FX 面板的自定义滑杆与 smooth/glass/shine/glitch 变体；星河粒子不接原版运行时画质预算/深度省电模块，按屏幕面积缩放基础粒子数（420 × 0.8–1.15，378 起提高手机下限以保证可见）。
+  - 378 排查确认：Three.js r128 会跳过缺少 `position` 属性的几何体（`renderer.info.render.calls` 恒为 0），且竖屏窄视野下原版桌面宽度会把星河裁掉大半、透明度在暗底上过淡；现已补占位属性、按视野宽高自适应并提高点径/透明度下限，WebGL 失败时另有原生 Canvas 星河降级。
   - 未搬原版 WebGL 歌词网格粒子聚字（`12/13/14` 模块）与封面粒子晶格（`00` 模块）：「流光」在 16 JS 中通过 `hideStageWebglLyrics(true)` 隐藏 WebGL 歌词组，因此仅依赖 `03-lyrics-star-river.js` 星河背景。
   - WebView 承载需要 JavaScript 与 `androidx.webkit:webkit`（项目已有依赖，未新增第三方依赖）。
 

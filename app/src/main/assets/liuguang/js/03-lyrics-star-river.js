@@ -39,6 +39,9 @@ function ensureLyricStarRiver() {
   // This geometry has no position attribute, so the budget can only read its capacity from
   // userData.count.
   geo.userData.count = count;
+  // Three.js r128 的 WebGLRenderer 会直接跳过没有 position 属性的几何体（calls=0）；
+  // 着色器只读 seed/lane/depthSeed，这里补一份零值占位让 Points 真正进入 draw call。
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
   var mat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: dotTexture },
@@ -110,6 +113,22 @@ function ensureLyricStarRiver() {
 }
 
 
+function lyricStarRiverViewSize() {
+  var aspect = (typeof camera !== 'undefined' && camera && camera.aspect) ? camera.aspect : 1;
+  var fov = (typeof camera !== 'undefined' && camera && camera.fov) ? camera.fov : 45;
+  var dist = 5.05;
+  if (typeof camera !== 'undefined' && camera && stageLyrics.starRiver) {
+    var p = stageLyrics.starRiver.position;
+    var dx = camera.position.x - p.x;
+    var dy = camera.position.y - p.y;
+    var dz = camera.position.z - p.z;
+    var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > 0.1) dist = d;
+  }
+  var h = 2 * Math.tan(fov * Math.PI / 360) * dist;
+  return { w: h * aspect, h: h };
+}
+
 function updateLyricStarRiver(dt) {
   var river = ensureLyricStarRiver();
   if (!river || !river.material || !river.material.uniforms) return;
@@ -123,6 +142,12 @@ function updateLyricStarRiver(dt) {
   var data = stageLyrics.current && stageLyrics.current.userData ? stageLyrics.current.userData.lyric : null;
   var targetW = data ? clampRange((data.textWorldW || data.worldW || 4.2) * 1.12 + 0.80, 2.25, 7.20) : 3.4;
   var targetH = data ? clampRange((data.textWorldH || data.worldH || 0.58) * 1.85 + 0.18, 0.52, 1.35) : 0.58;
+  var viewSize = lyricStarRiverViewSize();
+  if (viewSize.w < 4.6) {
+    // 竖屏 / 窄屏：原版桌面宽度会超出相机视野，按当前可见范围铺满屏幕宽度并纵向展开成星河。
+    targetW = clampRange(viewSize.w * 0.96, 1.6, 3.6);
+    targetH = clampRange(viewSize.h * 0.54, 1.9, 2.8);
+  }
   stageLyrics.starRiverWidth += (targetW - stageLyrics.starRiverWidth) * Math.min(1, dt * 5.2);
   stageLyrics.starRiverHeight += (targetH - stageLyrics.starRiverHeight) * Math.min(1, dt * 4.6);
   u.uWidth.value = stageLyrics.starRiverWidth;

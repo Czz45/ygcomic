@@ -20,7 +20,8 @@
     var dpr = Math.min(globalThis.devicePixelRatio || 1, 1.35);
     renderer.setPixelRatio(dpr);
     renderer.setSize(window.innerWidth, window.innerHeight, false);
-    host.uniforms.uPixel.value = dpr;
+    // 原版点径按桌面像素比调校；WebView 把 pixelRatio 限制到 1.35 后点只剩 1~2px，放大 2.1 倍保证可见。
+    host.uniforms.uPixel.value = dpr * 2.1;
     createLyricsParticles();
     // 原版 03-lyrics-star-river.js:107 把星河挂在 stageLyrics.group 下，
     // 而 16-folia-classic-lyrics.js:706-718 逐帧隐藏该 group 以改用 DOM 逐词歌词；
@@ -47,7 +48,7 @@
     host.camera.updateProjectionMatrix();
     if (renderer) {
       renderer.setSize(w, h, false);
-      host.uniforms.uPixel.value = renderer.getPixelRatio();
+      host.uniforms.uPixel.value = renderer.getPixelRatio() * 2.1;
     }
   });
 
@@ -79,7 +80,8 @@
     if (river && river.material && river.material.uniforms && fx.lyricGlowParticles !== false
         && fx.preset !== SKULL_PRESET_INDEX) {
       var uOpacity = river.material.uniforms.uOpacity;
-      var minOpacity = idx >= 0 ? 0.22 : 0.26;
+      // 原版桌面透明度在手机暗底上过淡（实测峰值 <20/255），保留逐词高光/节拍叠加的同时抬高可见下限。
+      var minOpacity = idx >= 0 ? 0.82 : 0.86;
       if (uOpacity && uOpacity.value < minOpacity) uOpacity.value = minOpacity;
       river.visible = true;
     }
@@ -121,6 +123,11 @@
         starRiverOpacity: host.stageLyrics.starRiver && host.stageLyrics.starRiver.material
           && host.stageLyrics.starRiver.material.uniforms
           ? host.stageLyrics.starRiver.material.uniforms.uOpacity.value : 0,
+        starRiverDrawCount: host.stageLyrics.starRiver && host.stageLyrics.starRiver.geometry
+          && host.stageLyrics.starRiver.geometry.drawRange
+          ? host.stageLyrics.starRiver.geometry.drawRange.count : 0,
+        starRiverRenderedPoints: renderer && renderer.info && renderer.info.render
+          ? renderer.info.render.points : -1,
         words: typeof window.__mineradioFoliaWords === 'function' ? window.__mineradioFoliaWords() : []
       };
     }
