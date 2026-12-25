@@ -1,8 +1,8 @@
 {
-  "size": 38993619,
-  "version": "0.1.374",
-  "code": 374,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.374/YGComic-0.1.374-release.apk",
-  "sha256": "6fafc76af9b36c71851fd5bfe1347ff0245c3dbed14f11a2771a34170a08c4fd",
-  "notes": "## 0.1.374（测试版）\n\n- 底栏保留原 4 个 tab（首页/资源库/音乐/设置），右下角新增独立圆形封面音乐按钮：复用舞台封面，显示当前播放歌曲专辑封面，播放中带角标，点击进入音乐播放页\n- 歌词防串歌：加载结果按 trackUri 绑定，切歌瞬间旧歌词立即失效，消除 CRT 等舞台残影\n- CRT 叠字修复：主屏字形每像素区域只画一份，去掉旧版 Stroke+绿底+亮芯三层叠画\n- CANDY 糖果飞行舞台与专属便捷设置（SharedPreferences 持久化，实时生效）\n- 合入 Mineradio「流光」舞台 + 星河粒子背景（逐词流光 + 随机机位）\n- 单测 377 项全通过，签名与 373 一致\n"
+  "size": 41890230,
+  "version": "0.1.376",
+  "code": 376,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.376/YGComic-0.1.376-release.apk",
+  "sha256": "03742c4da7f2a154ad4347af08cec9e2ec35f9ee3171a56d049746e0cc9ad3c8",
+  "notes": "# YGComic 0.1.376\n\n- 右下角圆形音乐封面按钮：无音频（未加载当前曲目）时整个按钮不渲染、不占宽；暂停态仍保留显示；点击仅进入播放页。\n- 流光（LIUGUANG）直接移植：移除近似版 StageLiuguang，改为 WebView 加载 Mineradio 原版 JS/CSS/three.js（assets/liuguang/）并通过 JS Bridge 投递歌词/进度/调色板，保留原版逐词流光与星河粒子效果。\n- 单测 373 项全通过；签名与 0.1.373/0.1.374 一致。\n"
 }
