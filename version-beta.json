@@ -1,8 +1,8 @@
 {
   "size": 41890230,
-  "version": "0.1.377",
-  "code": 377,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.377/YGComic-0.1.377-release.apk",
-  "sha256": "17a98bdc6fd8f8f854c8f1d09a177ddf09d5b9dad161c87ffdfa63eacfb5880e",
-  "notes": "# YGComic 0.1.377\n\n- 修复流光（LIUGUANG）WebView 隐患：WebGL 初始化失败或 contextlost 时只报 onError，不再误报 ready；原生侧显示可见降级提示并拒绝后续 ready。\n- 新增 LiuguangStagePolicy：暂停态停止 33ms 进度轮询，恢复播放再续，降低后台与暂停开销。\n- 单测 376 项全通过；签名与 0.1.373/0.1.374/0.1.376 一致。\n"
+  "version": "0.1.378",
+  "code": 378,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.378/YGComic-0.1.378-release.apk",
+  "sha256": "12be34a5cb8c88c21f0c5e72e2ea2aae3cf8c48ae625a5a0254996f0ad68749f",
+  "notes": "# YGComic 0.1.378\n\n- 修复进入播放页硬切：右下角圆形封面按钮与迷你播放器进入播放页改为 420ms 圆形放大 + 淡入转场，从按钮位置展开；退出对称收回，底栏转场期间不再盖住播放页。筛选面板打开时点击圆钮不再被吞。\n- 修复「流光」只有歌词没有星河粒子：星河节点移出会被经典歌词隐藏的分组，无歌词 / 歌词加载中 / 经典歌词激活时都保持可见；WebGL 初始化失败或上下文丢失时降级为原生 Canvas 星河粒子，暂停时停帧且粒子保持可见。\n- 保留 377 的 onError 语义与 LiuguangStagePolicy 暂停停更策略。\n- 单测 385 项全通过；签名与 0.1.377 一致。"
 }
