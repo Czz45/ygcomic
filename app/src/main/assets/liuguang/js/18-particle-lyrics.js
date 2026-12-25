@@ -13,6 +13,8 @@
   // 381：粒子池比 380 的常规行更密，保证同一批粒子多次打散重组后字形仍然清晰。
   var POOL_SIZE = 6400;
   var MORPH_DURATION = 1.22;
+  // 粒子重组需要一点预热时间，但歌词高亮本身不能提前；两句状态分开计算。
+  var PARTICLE_LEAD = 0.28;
 
   var rootGroup = new THREE.Group();
   rootGroup.name = 'particleLyrics';
@@ -502,15 +504,42 @@
     return true;
   }
 
+  // 与 16 号原版流光对齐：普通 LRC 的下一行时间包含间奏，超过正常吐字时长时收束到实际演唱时长。
+  var SUNG_SEC_PER_CHAR = 0.34;
+  var SUNG_SEC_PER_LATIN = 0.35;
+  var SUNG_TAIL_SEC = 0.9;
+  function sungSpanSeconds(text) {
+    var raw = String(text || '');
+    var weight = 0;
+    for (var i = 0; i < raw.length; i++) {
+      var ch = raw.charAt(i);
+      if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(ch)) weight += 1;
+      else if (/[A-Za-z0-9]/.test(ch)) weight += SUNG_SEC_PER_LATIN;
+    }
+    return weight > 0 ? weight * SUNG_SEC_PER_CHAR + SUNG_TAIL_SEC : 0;
+  }
+  function isSustainedVocalLine(text) {
+    return /[~\uFF5E\u2026]|\.{3,}|[\u2014\u2015-]{3,}/.test(String(text || ''));
+  }
   function lineEndFor(line, nextLine) {
     var start = Math.max(0, Number(line && line.t) || 0);
-    var dur = Math.max(0, Number(line && line.duration) || 0);
-    var end = start + dur;
-    var nextStart = nextLine ? Number(nextLine.t) : NaN;
-    if (isFinite(nextStart) && nextStart > start) {
-      if (!(end > start + 0.25) || nextStart < end) end = nextStart;
+    var nextT = nextLine && Number(nextLine.t) > start ? Number(nextLine.t) : 0;
+    var duration = nextT
+      ? nextT - start
+      : Math.max(0.6, Number(line && line.duration) || 5);
+    var words = line && Array.isArray(line.words) ? line.words : null;
+    var hasWords = !!(words && words.length);
+    var sung = sungSpanSeconds(line && line.text);
+    if (!hasWords && nextT && sung > 0 && !isSustainedVocalLine(line && line.text) && duration > sung + 0.3) {
+      duration = sung;
     }
-    if (!(end > start + 0.2)) end = start + 4.5;
+    var end = start + Math.max(0.5, Math.min(duration, 12));
+    if (hasWords) {
+      for (var i = 0; i < words.length; i++) {
+        var wordEnd = Number(words[i] && words[i].t) + Math.max(0, Number(words[i] && words[i].d) || 0.24);
+        if (isFinite(wordEnd)) end = Math.max(end, wordEnd);
+      }
+    }
     return end;
   }
 
@@ -518,25 +547,51 @@
     var start = Math.max(0, Number(line && line.t) || 0);
     var words = line && Array.isArray(line.words) ? line.words : null;
     if (words && words.length) {
-      var total = 0;
-      var charCounts = [];
-      for (var i = 0; i < words.length; i++) {
-        var wtxt = String(words[i].text || '');
-        var c = Array.from ? Array.from(wtxt).length : wtxt.length;
-        c = Math.max(1, c);
-        charCounts.push(c);
-        total += c;
+      var units = [];
+      var i;
+      for (i = 0; i < words.length; i++) {
+        var wtxt = String(words[i] && words[i].text || '').trim();
+        if (!wtxt) continue;
+        var wt = Math.max(start, isFinite(Number(words[i].t)) ? Number(words[i].t) : start);
+        var nextW = words[i + 1];
+        var nextStart = nextW && Number(nextW.t) > wt ? Number(nextW.t) : 0;
+        var wd = Number(words[i].d) > 0 ? Number(words[i].d) : (nextStart ? nextStart - wt : 0);
+        if (!(wd > 0)) wd = 0.24;
+        wd = Math.max(0.08, wd);
+        var count = Array.from ? Array.from(wtxt).length : wtxt.length;
+        units.push({ t: wt, d: wd, c: Math.max(1, count) });
       }
-      var acc = 0;
-      for (var w = 0; w < words.length; w++) {
-        var wt = Number(words[w].t) || 0;
-        var wd = Math.max(0.08, Number(words[w].d) || 0.35);
-        var fracW = charCounts[w] / Math.max(1, total);
-        if (now >= wt + wd) { acc += fracW; continue; }
-        if (now >= wt) acc += fracW * clamp((now - wt) / wd, 0, 1);
-        break;
+      if (units.length) {
+        var minT = Infinity, maxT = -Infinity, total = 0;
+        for (i = 0; i < units.length; i++) {
+          minT = Math.min(minT, units[i].t);
+          maxT = Math.max(maxT, units[i].t);
+          total += units[i].c;
+        }
+        // 部分歌词源所有词的 t 相同：按行时长（已按演唱速度收束）重新铺开，避免整行同亮。
+        if (units.length > 1 && maxT - minT < 0.05) {
+          var sungEnd = lineEndFor(line, nextLine);
+          var span = Math.max(0.3, sungEnd - start) * 0.9;
+          var accT = 0;
+          var cursor = start;
+          for (i = 0; i < units.length; i++) {
+            var part = units[i].c / Math.max(1, total);
+            var partDur = span * part;
+            if (now >= cursor + partDur) { accT += part; cursor += partDur; continue; }
+            if (now >= cursor) accT += part * clamp((now - cursor) / Math.max(0.01, partDur), 0, 1);
+            break;
+          }
+          return clamp(accT, 0, 1);
+        }
+        var acc = 0;
+        for (var w = 0; w < units.length; w++) {
+          var fracW = units[w].c / Math.max(1, total);
+          if (now >= units[w].t + units[w].d) { acc += fracW; continue; }
+          if (now >= units[w].t) acc += fracW * clamp((now - units[w].t) / units[w].d, 0, 1);
+          break;
+        }
+        return clamp(acc, 0, 1);
       }
-      return clamp(acc, 0, 1);
     }
     var end = lineEndFor(line, nextLine);
     return clamp((now - start) / Math.max(0.2, end - start), 0, 1);
@@ -586,10 +641,17 @@
       points.visible = true;
 
       var now = host.state ? Number(host.state.positionSec) || 0 : 0;
+      // 高亮与逐字进度严格跟随行时间戳（与原版 stageLyricIndexForSeconds 一致）。
+      var activeIdx = -1;
+      for (var ai = 0; ai < lines.length; ai++) {
+        var at = Number(lines[ai] && lines[ai].t) || 0;
+        if (at <= now) activeIdx = ai; else break;
+      }
+      // 粒子变形动画仅提前 0.28s 起步，此时新句进度仍为 0，不会提前高亮。
       var idx = -1;
       for (var i = 0; i < lines.length; i++) {
         var t = Number(lines[i] && lines[i].t) || 0;
-        if (t <= now + 0.28) idx = i; else break;
+        if (t <= now + PARTICLE_LEAD) idx = i; else break;
       }
       var line = idx >= 0 ? lines[idx] : null;
       var nextLine = idx >= 0 ? lines[idx + 1] : null;
@@ -621,7 +683,8 @@
         }
         active.nextLine = nextLine;
         active.lineEnd = lineEndFor(line, nextLine);
-        active.progress = progressForLine(line, nextLine, now);
+        // 预热下一句的粒子时 activeIdx 还停留在上一句，此时新句进度保持 0；到点才开始扫光。
+        active.progress = activeIdx === idx ? progressForLine(line, nextLine, now) : 0;
       } else if (active.hasLine) {
         // 间奏：不销毁粒子，只让当前字慢慢淡出；下一句进来时同一批粒子再从原位打散重组。
         active.progress = active.progress;
@@ -683,6 +746,7 @@
         lineIndex: debug.lineIndex,
         morph: debug.morph,
         gather: debug.gather,
+        progress: active.progress,
         cycle: debug.cycle,
         entries: debug.entries,
         built: debug.built,

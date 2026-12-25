@@ -122,24 +122,98 @@
   // ---------------------------------------------------------------------------
   // 歌词行 / 词 / 时间
   // ---------------------------------------------------------------------------
+  // 与 16-folia-classic-lyrics.js 对齐：LRC 的下一行时间常常包含整段间奏，
+  // 直接铺开会把一句歌拖成慢动作。超过正常吐字时长时按实测速度收束。
+  var SUNG_SEC_PER_CHAR = 0.34;
+  var SUNG_SEC_PER_LATIN = 0.35;
+  var SUNG_TAIL_SEC = 0.9;
+  var PUNCT_TIMING_RE = /[，。！？、：；"'）】》」』.,!?;:)]/;
+  function sungSpanSeconds(text) {
+    var raw = String(text || '');
+    var weight = 0;
+    for (var i = 0; i < raw.length; i++) {
+      var ch = raw.charAt(i);
+      if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(ch)) weight += 1;
+      else if (/[A-Za-z0-9]/.test(ch)) weight += SUNG_SEC_PER_LATIN;
+    }
+    return weight > 0 ? weight * SUNG_SEC_PER_CHAR + SUNG_TAIL_SEC : 0;
+  }
+  function isSustainedVocalLine(text) {
+    return /[~\uFF5E\u2026]|\.{3,}|[\u2014\u2015-]{3,}/.test(String(text || ''));
+  }
   function lineEndFor(line, nextLine) {
     var start = Math.max(0, Number(line && line.t) || 0);
-    var dur = Math.max(0, Number(line && line.duration) || 0);
-    var end = start + dur;
+    var nextT = nextLine && Number(nextLine.t) > start ? Number(nextLine.t) : 0;
+    var duration = nextT
+      ? nextT - start
+      : Math.max(0.6, Number(line && line.duration) || 5);
     var words = line && Array.isArray(line.words) ? line.words : null;
-    if (words && words.length) {
+    var hasWords = !!(words && words.length);
+    var sung = sungSpanSeconds(line && line.text);
+    if (!hasWords && nextT && sung > 0 && !isSustainedVocalLine(line && line.text) && duration > sung + 0.3) {
+      duration = sung;
+    }
+    var end = start + Math.max(0.5, Math.min(duration, 12));
+    if (hasWords) {
       for (var i = 0; i < words.length; i++) {
-        var wt = Number(words[i].t) || start;
-        var wd = Math.max(0.08, Number(words[i].d) || 0.35);
-        if (wt + wd > end) end = wt + wd;
+        var wordEnd = Number(words[i] && words[i].t) + Math.max(0, Number(words[i] && words[i].d) || 0.24);
+        if (isFinite(wordEnd)) end = Math.max(end, wordEnd);
       }
     }
-    var nextStart = nextLine ? Number(nextLine.t) : NaN;
-    if (isFinite(nextStart) && nextStart > start) {
-      if (!(end > start + 0.25) || nextStart < end) end = nextStart;
-    }
-    if (!(end > start + 0.2)) end = start + 4.5;
     return end;
+  }
+
+  // 按字权重铺开（汉字 1、拉丁词 1+长度*0.15、标点 0），与 16 号原版流光的逐字节奏一致。
+  function spreadWordTimes(parts, start, end) {
+    var tokens = [];
+    var i, g;
+    for (i = 0; i < parts.length; i++) {
+      var graphemes = splitGraphemes(parts[i]);
+      for (g = 0; g < graphemes.length; g++) {
+        var ch = graphemes[g];
+        if (/\s/.test(ch)) continue;
+        if (/[A-Za-z0-9]/.test(ch)) {
+          var run = ch;
+          while (g + 1 < graphemes.length && /[A-Za-z0-9]/.test(graphemes[g + 1])) run += graphemes[++g];
+          tokens.push({ w: i, weight: 1 + run.length * 0.15 });
+        } else if (PUNCT_TIMING_RE.test(ch)) {
+          tokens.push({ w: i, weight: 0 });
+        } else {
+          tokens.push({ w: i, weight: 1 });
+        }
+      }
+    }
+    var span = Math.max(0.1, end - start);
+    var out = [];
+    if (!tokens.length) {
+      for (i = 0; i < parts.length; i++) out.push({ text: parts[i], t: start, end: start + 0.05, dur: 0.05 });
+      return out;
+    }
+    var total = 0;
+    for (i = 0; i < tokens.length; i++) total += tokens[i].weight;
+    if (total <= 0) total = 1;
+    var perWeight = span * 0.9 / total;
+    var cursor = start;
+    var firstAt = [];
+    var lastAt = [];
+    for (i = 0; i < tokens.length; i++) {
+      var tok = tokens[i];
+      var rawDur = tok.weight > 0 ? tok.weight * perWeight : 0;
+      var dur = Math.max(rawDur, 0.05);
+      if (firstAt[tok.w] == null) firstAt[tok.w] = cursor;
+      lastAt[tok.w] = cursor + dur;
+      cursor += tok.weight > 0 ? rawDur : 0.05;
+    }
+    var lastEnd = 0;
+    for (i = 0; i < parts.length; i++) if (lastAt[i] != null && lastAt[i] > lastEnd) lastEnd = lastAt[i];
+    var scale = lastEnd > end ? span / Math.max(0.1, lastEnd - start) : 1;
+    for (i = 0; i < parts.length; i++) {
+      var t0 = firstAt[i] == null ? start : start + (firstAt[i] - start) * scale;
+      var t1 = lastAt[i] == null ? t0 + 0.05 : start + (lastAt[i] - start) * scale;
+      if (!(t1 > t0 + 0.05)) t1 = t0 + 0.05;
+      out.push({ text: parts[i], t: t0, end: t1, dur: Math.max(0.08, t1 - t0) });
+    }
+    return out;
   }
 
   function getWords(line, nextLine) {
@@ -153,9 +227,27 @@
     if (raw.length) {
       for (var i = 0; i < raw.length; i++) {
         var w = raw[i];
-        var wt = isFinite(Number(w.t)) ? Number(w.t) : start;
-        var wd = Math.max(0.12, Number(w.d) || 0.35);
+        var wt = Math.max(start, isFinite(Number(w.t)) ? Number(w.t) : start);
+        var nextWord = raw[i + 1];
+        var nextStart = nextWord && Number(nextWord.t) > wt ? Number(nextWord.t) : 0;
+        var wd = Number(w.d) > 0 ? Number(w.d) : (nextStart ? nextStart - wt : 0);
+        if (!(wd > 0)) wd = 0.24;
+        wd = Math.max(0.08, wd);
         out.push({ text: String(w.text), t: wt, end: wt + wd, dur: wd });
+      }
+      // 有些歌词源给了 words 但所有 t 都一样：按行时长重新铺开，避免整句同亮。
+      var minStart = Infinity, maxStart = -Infinity;
+      for (i = 0; i < out.length; i++) {
+        minStart = Math.min(minStart, out[i].t);
+        maxStart = Math.max(maxStart, out[i].t);
+      }
+      if (out.length > 1 && maxStart - minStart < 0.05) {
+        var spreadRaw = spreadWordTimes(out.map(function (u) { return u.text.trim(); }), start, end);
+        for (i = 0; i < out.length; i++) {
+          out[i].t = spreadRaw[i].t;
+          out[i].end = spreadRaw[i].end;
+          out[i].dur = spreadRaw[i].dur;
+        }
       }
     } else {
       var parts = [];
@@ -172,16 +264,7 @@
       }
       var clean = parts.map(function (p) { return typeof p === 'string' ? p : String(p && p.text || ''); }).filter(function (p) { return p.replace(/\s/g, '').length > 0; });
       if (!clean.length) clean = [text];
-      var total = 0;
-      var counts = clean.map(function (p) { var n = Math.max(1, p.replace(/\s/g, '').length); total += n; return n; });
-      var span = Math.max(0.45, end - start);
-      var acc = 0;
-      for (var m = 0; m < clean.length; m++) {
-        var f0 = acc / Math.max(1, total);
-        acc += counts[m];
-        var f1 = acc / Math.max(1, total);
-        out.push({ text: clean[m], t: start + f0 * span, end: start + f1 * span, dur: Math.max(0.12, (f1 - f0) * span) });
-      }
+      out = spreadWordTimes(clean, start, end);
     }
     for (var j = 0; j < out.length; j++) {
       out[j].index = j;
@@ -247,6 +330,7 @@
   }
 
   function findActiveIndex(lines, now, lead) {
+    lead = Number(lead) || 0;
     var idx = -1;
     for (var i = 0; i < lines.length; i++) {
       var t = Number(lines[i] && lines[i].t) || 0;
@@ -1153,7 +1237,8 @@
         current.rebuild(lines, { w: w, h: h, clock: state.clock });
       }
       var now = host.state ? Number(host.state.positionSec) || 0 : 0;
-      var idx = findActiveIndex(lines, now, 0.28);
+      // 与原版流光一致：严格按行时间戳切句，不再提前 0.28s。
+      var idx = findActiveIndex(lines, now);
       if (idx !== state.activeIdx) state.activeIdx = idx;
       var line = idx >= 0 ? lines[idx] : null;
       current.update({
