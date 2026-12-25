@@ -6,17 +6,27 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import com.yg.comic.data.MusicTrackEntity
+import com.yg.comic.ui.reader.AudiobookPlayback
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 本地音乐播放内核（App 级单例）。
+ * 本地音乐 / 听书共用的播放内核（App 级单例）。
  *
- * 只负责 MediaPlayer 与播放状态；前台服务 MusicService 负责保活 + 通知栏/锁屏控制，
- * UI（歌单页、阅读器迷你条）只读这里的 StateFlow 并调这里的方法。
+ * 只负责 MediaPlayer 与播放状态；前台服务 MusicService 负责保活 + 通知栏/锁屏控制。
+ * 听书队列的 trackUri 是章节地址（fya:c:...），prepare 前先通过 AudiobookPlayback
+ * 解析成真实本地音频文件；解析/加载期间状态为 loading=true，失败则 error!=null
+ * 且不会像本地音乐那样无限跳下一章。
  *
- * 循环模式 f1：队列顺序播放 + 单曲循环，都自动下一首。
+ * 循环模式 f1：队列顺序播放 + 单曲循环，都自动下一首（仅本地音乐；听书播完最后一章停下）。
  */
 class MusicController private constructor(private val appContext: Context) {
 
@@ -41,6 +51,12 @@ class MusicController private constructor(private val appContext: Context) {
         val loopMode: LoopMode = LoopMode.LIST,
         /** 是否已装载了一首歌（哪怕暂停）。用于阅读器迷你条"播时现停时藏"的判断。 */
         val hasTrack: Boolean = false,
+        /** 正在解析音频地址 / prepare（听书切章时网络+解密需要时间）。 */
+        val loading: Boolean = false,
+        /** 最近一次加载/播放失败原因；换章或重试时清空。 */
+        val error: String? = null,
+        /** 当前播放倍速（听书页面控制；新队列开始时回到 1.0）。 */
+        val playbackSpeed: Float = 1f,
     ) {
         val current: MusicTrackEntity? get() = queue.getOrNull(index)
     }
@@ -53,8 +69,12 @@ class MusicController private constructor(private val appContext: Context) {
 
     private var player: MediaPlayer? = null
     private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var prepareJob: Job? = null
+    private var generation = 0
     private var tickerRunning = false
     private var errorStreak = 0
+    private var pendingStartMs: Long = 0L
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -62,7 +82,7 @@ class MusicController private constructor(private val appContext: Context) {
             if (p != null && _state.value.playing) {
                 runCatching {
                     _state.value = _state.value.copy(
-                        positionMs = p.currentPosition.toLong(),
+                        positionMs = p.currentPosition.toLong().coerceAtLeast(0L),
                         durationMs = safeDuration(p),
                     )
                 }
@@ -74,32 +94,54 @@ class MusicController private constructor(private val appContext: Context) {
     private fun safeDuration(p: MediaPlayer): Long =
         runCatching { p.duration.toLong() }.getOrDefault(0L).coerceAtLeast(0L)
 
-    /** 用新队列开始播放第 startIndex 首。 */
-    fun playQueue(context: Context, queue: List<MusicTrackEntity>, startIndex: Int) {
+    private fun isAudiobookTrack(track: MusicTrackEntity?): Boolean =
+        track?.folderUri?.startsWith("audiobook:") == true
+
+    private fun isAudiobookState(s: PlaybackState): Boolean = isAudiobookTrack(s.current)
+
+    /** 用新队列开始播放第 startIndex 首；startAtMs 用于听书恢复上次进度。 */
+    fun playQueue(context: Context, queue: List<MusicTrackEntity>, startIndex: Int, startAtMs: Long = 0L) {
         if (queue.isEmpty()) return
         val idx = startIndex.coerceIn(0, queue.lastIndex)
-        _state.value = _state.value.copy(queue = queue, index = idx)
+        pendingStartMs = startAtMs.coerceAtLeast(0L)
+        errorStreak = 0
+        _state.value = _state.value.copy(
+            queue = queue,
+            index = idx,
+            playing = false,
+            positionMs = startAtMs.coerceAtLeast(0L),
+            durationMs = 0L,
+            loading = true,
+            error = null,
+            playbackSpeed = 1f,
+        )
         startCurrent(context)
     }
 
-    /** 播放/暂停切换。 */
+    /** 播放/暂停切换；失败状态下点击会重试当前章。 */
     fun toggle(context: Context) {
+        val s = _state.value
+        if (s.loading) return
+        if (s.error != null && !s.playing) {
+            errorStreak = 0
+            startCurrent(context)
+            return
+        }
         val p = player
-        if (p == null || !_state.value.hasTrack) {
-            // 没装载：尝试从队列当前项开始
-            val s = _state.value
+        if (p == null || !s.hasTrack) {
             if (s.current != null) startCurrent(context)
             return
         }
-        if (_state.value.playing) {
+        if (s.playing) {
             runCatching { p.pause() }
-            _state.value = _state.value.copy(playing = false)
+            _state.value = s.copy(playing = false)
             stopTicker()
             syncService()
             notifyChanged()
         } else {
             runCatching { p.start() }
-            _state.value = _state.value.copy(playing = true)
+            applySpeed(p, s.playbackSpeed)
+            _state.value = s.copy(playing = true)
             startTicker()
             syncService()
             notifyChanged()
@@ -109,33 +151,70 @@ class MusicController private constructor(private val appContext: Context) {
     fun next(context: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
+        val audio = isAudiobookState(s)
         val next = s.index + 1
-        val idx = if (next > s.queue.lastIndex) 0 else next
-        // 370：切歌立刻把进度归零，否则歌词时钟会接着上一首的秒数走
-        _state.value = s.copy(index = idx, positionMs = 0L)
-        startCurrent(context)
+        if (next > s.queue.lastIndex) {
+            if (audio) return   // 听书播到最后一章不回到第一章
+            val idx = 0
+            pendingStartMs = 0L
+            _state.value = s.copy(index = idx, positionMs = 0L, error = null)
+            startCurrent(context)
+        } else {
+            pendingStartMs = 0L
+            _state.value = s.copy(index = next, positionMs = 0L, error = null)
+            startCurrent(context)
+        }
     }
 
     fun prev(context: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
+        val audio = isAudiobookState(s)
         val prev = s.index - 1
-        val idx = if (prev < 0) s.queue.lastIndex else prev
-        _state.value = s.copy(index = idx, positionMs = 0L)
-        startCurrent(context)
+        if (prev < 0) {
+            if (audio) return
+            val idx = s.queue.lastIndex
+            pendingStartMs = 0L
+            _state.value = s.copy(index = idx, positionMs = 0L, error = null)
+            startCurrent(context)
+        } else {
+            pendingStartMs = 0L
+            _state.value = s.copy(index = prev, positionMs = 0L, error = null)
+            startCurrent(context)
+        }
     }
 
-    /** 点歌单里某一首。 */
+    /** 点歌单里某一首 / 点目录某一章。 */
     fun playAt(context: Context, index: Int) {
         val s = _state.value
         if (index !in s.queue.indices) return
-        _state.value = s.copy(index = index, positionMs = 0L)
+        pendingStartMs = 0L
+        errorStreak = 0
+        _state.value = s.copy(index = index, positionMs = 0L, error = null)
         startCurrent(context)
     }
 
     fun seekTo(positionMs: Long) {
+        val s = _state.value
+        if (s.loading) {
+            pendingStartMs = positionMs.coerceAtLeast(0L)
+            _state.value = s.copy(positionMs = positionMs.coerceAtLeast(0L))
+            return
+        }
         runCatching { player?.seekTo(positionMs.toInt()) }
-        _state.value = _state.value.copy(positionMs = positionMs)
+        _state.value = s.copy(positionMs = positionMs)
+    }
+
+    /** 修改倍速；听书页使用，范围限制在 0.5x~2.0x。 */
+    fun setPlaybackSpeed(speed: Float) {
+        val v = speed.coerceIn(0.5f, 2.0f)
+        val s = _state.value
+        if (s.playbackSpeed == v) return
+        _state.value = s.copy(playbackSpeed = v)
+        val p = player
+        if (p != null && s.playing && !s.loading) applySpeed(p, v)
+        // 通知栏/MediaSession 的倍速也同步刷新
+        notifyChanged()
     }
 
     fun setLoopMode(mode: LoopMode) {
@@ -149,6 +228,11 @@ class MusicController private constructor(private val appContext: Context) {
 
     /** 停止并清空（服务停止时调）。 */
     fun stop() {
+        generation++
+        prepareJob?.cancel()
+        prepareJob = null
+        pendingStartMs = 0L
+        errorStreak = 0
         stopTicker()
         runCatching { player?.stop() }
         runCatching { player?.release() }
@@ -160,67 +244,167 @@ class MusicController private constructor(private val appContext: Context) {
 
     private fun startCurrent(context: Context) {
         val track = _state.value.current ?: return
-        errorStreak = 0
+        val gen = ++generation
+        val audioBook = isAudiobookTrack(track)
+        prepareJob?.cancel()
+        stopTicker()
         releasePlayer()
-        val mp = MediaPlayer()
-        player = mp
-        try {
-            mp.setDataSource(appContext, Uri.parse(track.trackUri))
-            mp.setOnPreparedListener { p ->
-                val loop = _state.value.loopMode == LoopMode.ONE
-                p.isLooping = loop
-                p.start()
-                _state.value = _state.value.copy(
-                    playing = true,
-                    hasTrack = true,
-                    positionMs = 0L,
-                    durationMs = safeDuration(p),
-                )
-                startTicker()
-                syncService()
-                notifyChanged()
-            }
-            mp.setOnCompletionListener {
-                // 单曲循环由 isLooping 处理；列表播完 -> next（自动下一首）
-                if (_state.value.loopMode != LoopMode.ONE) {
-                    advanceAfterComplete(context)
-                }
-            }
-            mp.setOnErrorListener { _, _, _ ->
-                // 坏文件跳过，避免卡死；连续出错太多则停止
-                errorStreak++
-                if (errorStreak > 5) {
-                    stop()
+        val s0 = _state.value
+        _state.value = s0.copy(
+            playing = false,
+            hasTrack = true,
+            loading = true,
+            error = null,
+            positionMs = 0L,
+            durationMs = 0L,
+        )
+        syncService()
+        notifyChanged()
+
+        prepareJob = scope.launch {
+            val uri = try {
+                if (audioBook) {
+                    withContext(Dispatchers.IO) {
+                        AudiobookPlayback.resolve(track.folderUri, track.trackUri)
+                    }
                 } else {
-                    main.post { advanceAfterComplete(context) }
+                    track.trackUri
                 }
-                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (gen == generation) failTrack(context, gen, e.message ?: "音频解析失败", audioBook)
+                return@launch
             }
-            mp.prepareAsync()
-            _state.value = _state.value.copy(hasTrack = true, playing = false)
+            if (gen != generation) return@launch
+            if (uri.isBlank()) {
+                failTrack(context, gen, "音频地址为空", audioBook)
+                return@launch
+            }
+            val mp = MediaPlayer()
+            player = mp
+            try {
+                mp.setDataSource(appContext, Uri.parse(uri))
+                mp.setOnPreparedListener { p ->
+                    if (gen != generation) return@setOnPreparedListener
+                    val loopOne = _state.value.loopMode == LoopMode.ONE && !audioBook
+                    p.isLooping = loopOne
+                    val startAt = pendingStartMs.coerceAtLeast(0L)
+                    pendingStartMs = 0L
+                    if (startAt > 0L) runCatching { p.seekTo(startAt.toInt()) }
+                    p.start()
+                    applySpeed(p, _state.value.playbackSpeed)
+                    _state.value = _state.value.copy(
+                        playing = true,
+                        hasTrack = true,
+                        loading = false,
+                        error = null,
+                        positionMs = startAt,
+                        durationMs = safeDuration(p),
+                    )
+                    errorStreak = 0
+                    startTicker()
+                    syncService()
+                    notifyChanged()
+                }
+                mp.setOnCompletionListener {
+                    if (gen != generation) return@setOnCompletionListener
+                    val st = _state.value
+                    if (audioBook) {
+                        if (st.index < st.queue.lastIndex) {
+                            advanceAfterComplete(context)
+                        } else {
+                            stopTicker()
+                            _state.value = st.copy(playing = false, positionMs = st.durationMs)
+                            syncService()
+                            notifyChanged()
+                        }
+                    } else if (st.loopMode != LoopMode.ONE) {
+                        advanceAfterComplete(context)
+                    }
+                }
+                mp.setOnErrorListener { _, what, extra ->
+                    if (gen == generation) {
+                        val msg = when {
+                            what == MediaPlayer.MEDIA_ERROR_SERVER_DIED -> "播放服务异常"
+                            extra == MediaPlayer.MEDIA_ERROR_IO -> "音频文件读取失败"
+                            extra == MediaPlayer.MEDIA_ERROR_MALFORMED -> "音频格式无法播放"
+                            extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED -> "音频格式不支持"
+                            else -> "播放失败（$what/$extra）"
+                        }
+                        failTrack(context, gen, msg, audioBook)
+                    }
+                    true
+                }
+                mp.prepareAsync()
+            } catch (e: Exception) {
+                if (gen == generation) failTrack(context, gen, e.message ?: "播放器初始化失败", audioBook)
+            }
+        }
+    }
+
+    private fun failTrack(context: Context, gen: Int, message: String, audioBook: Boolean) {
+        if (gen != generation) return
+        releasePlayer()
+        errorStreak++
+        if (audioBook) {
+            // 听书不做自动跳章：可能是网络/签名临时失败，停在当前章给用户重试
+            _state.value = _state.value.copy(
+                playing = false,
+                loading = false,
+                hasTrack = true,
+                error = message,
+            )
+            syncService()
             notifyChanged()
-        } catch (e: Exception) {
-            runCatching { mp.release() }
-            player = null
-            errorStreak++
-            if (errorStreak <= 5) main.post { advanceAfterComplete(context) }
+            return
+        }
+        if (errorStreak > 5) {
+            stop()
+        } else {
+            main.post { advanceAfterComplete(context) }
         }
     }
 
     private fun advanceAfterComplete(context: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
+        val audio = isAudiobookState(s)
         val next = s.index + 1
-        val idx = if (next > s.queue.lastIndex) 0 else next   // 列表循环：回到第一首
-        _state.value = s.copy(index = idx, positionMs = 0L)
-        startCurrent(context)
+        if (next > s.queue.lastIndex) {
+            if (audio) {
+                stopTicker()
+                _state.value = s.copy(playing = false, positionMs = s.durationMs)
+                syncService()
+                notifyChanged()
+                return
+            }
+            val idx = 0
+            _state.value = s.copy(index = idx, positionMs = 0L, error = null)
+            startCurrent(context)
+        } else {
+            _state.value = s.copy(index = next, positionMs = 0L, error = null)
+            startCurrent(context)
+        }
+    }
+
+    private fun applySpeed(p: MediaPlayer, speed: Float) {
+        runCatching {
+            val params = p.playbackParams
+            params.speed = speed
+            params.pitch = 1f
+            p.playbackParams = params
+        }
     }
 
     private fun releasePlayer() {
-        stopTicker()
-        runCatching { player?.reset() }
-        runCatching { player?.release() }
+        val p = player
         player = null
+        runCatching { p?.setOnPreparedListener(null) }
+        runCatching { p?.setOnCompletionListener(null) }
+        runCatching { p?.setOnErrorListener(null) }
+        runCatching { p?.reset() }
+        runCatching { p?.release() }
     }
 
     private fun startTicker() {

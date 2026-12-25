@@ -318,7 +318,46 @@ object FanqieAudioProvider : SourceProvider {
             val pt = cipher.doFinal(enc, off, size)
             System.arraycopy(pt, 0, out, off, size)
         }
+        stripEncryptionBoxes(out, stbl)
         return out
+    }
+
+    /**
+     * 把解密后的 mp4 还原成普通明文 mp4：
+     * 样本描述 `enca` 改回 `frma` 里的原始编码（mp4a/Opus），并把 `sinf`/`senc`/`saio`/`saiz`
+     * 改成 `free`。不删字节、不动 stco 偏移，所以 mdat 里的样本位置仍保持原样。
+     * 不改的话 MediaPlayer / ExoPlayer 仍会按加密轨处理，直接播不出声。
+     */
+    private fun stripEncryptionBoxes(out: ByteArray, stbl: IntArray) {
+        val stsd = child(out, stbl, "stsd") ?: return
+        val sampleEntry = stsd[0] + 16
+        if (sampleEntry + 36 > out.size) return
+        val entrySize = readU32(out, sampleEntry)
+        val entryEnd = (sampleEntry + entrySize).coerceAtMost(stsd[0] + stsd[1]).coerceAtMost(out.size)
+        if (entrySize < 36 || entryEnd <= sampleEntry) return
+        val sinf = findBox(out, sampleEntry + 36, entryEnd, "sinf")
+        if (sinf != null) {
+            var original = "mp4a"
+            val frma = findBox(out, sinf[0] + 8, sinf[0] + sinf[1], "frma")
+            if (frma != null && frma[0] + 12 <= out.size) {
+                val t = String(out, frma[0] + 8, 4, Charsets.ISO_8859_1)
+                if (t.all { it.code in 0x20..0x7E }) original = t
+            }
+            writeFourcc(out, sampleEntry + 4, original)
+            writeFourcc(out, sinf[0] + 4, "free")
+        } else if (String(out, sampleEntry + 4, 4, Charsets.ISO_8859_1) == "enca") {
+            writeFourcc(out, sampleEntry + 4, "mp4a")
+        }
+        for (name in listOf("senc", "saio", "saiz")) {
+            val box = child(out, stbl, name) ?: continue
+            writeFourcc(out, box[0] + 4, "free")
+        }
+    }
+
+    private fun writeFourcc(d: ByteArray, offset: Int, fourcc: String) {
+        if (offset < 0 || offset + 4 > d.size) return
+        val b = fourcc.toByteArray(Charsets.ISO_8859_1)
+        for (i in 0 until 4) d[offset + i] = b[i]
     }
 
     // ---------- 接口结果解析 ----------
@@ -685,93 +724,86 @@ object FanqieAudioProvider : SourceProvider {
         val ref = parseChapterRef(chapterUrl)
         if (ref.itemId.isBlank()) throw RuntimeException("没有章节 id")
         val dir = audioCacheDir ?: throw RuntimeException("音频缓存目录未初始化")
-        val baseName = "fy_audio_${ref.toneId}_${ref.itemId}"
+        val baseName = "fy_audio_v2_${ref.toneId}_${ref.itemId}"
         for (ext in listOf("m4a", "mp3")) {
             val cached = File(dir, "$baseName.$ext")
             if (cached.isFile && cached.length() > 0) {
-                return@runCatching ChapterContent(title = "", text = cached.toURI().toString(), images = emptyList(), nextUrl = "")
+                return@runCatching ChapterContent(title = "", text = fileUri(cached), images = emptyList(), nextUrl = "")
             }
         }
         val legacyFile = File(dir, "fy_audio_${ref.itemId}.m4a")
         if (ref.toneId == "0" && legacyFile.isFile && legacyFile.length() > 0) {
-            return@runCatching ChapterContent(title = "", text = legacyFile.toURI().toString(), images = emptyList(), nextUrl = "")
+            return@runCatching ChapterContent(title = "", text = fileUri(legacyFile), images = emptyList(), nextUrl = "")
         }
 
-        val did = URLEncoder.encode(effectiveDeviceId(), "UTF-8")
-        val iid = URLEncoder.encode(effectiveIid(), "UTF-8")
-        val encBook = URLEncoder.encode(ref.bookId, "UTF-8")
-        val encItem = URLEncoder.encode(ref.itemId, "UTF-8")
-        val common = "aid=1967&app_name=novelapp&device_platform=android&version_code=65132" +
-            "&version_name=6.5.1.32&channel=xiaomi_1967_64" +
-            "&book_id=$encBook&item_ids=$encItem&device_id=$did&iid=$iid"
+        // 匿名设备注册 + x-argus/x-ladon 签名后的 playinfo（空包会自动换设备重试一次）
+        val body = FanqieAppClient.playInfo(ref.itemId, ref.toneId)
+        val root = JSONObject(body)
 
-        val candidates = listOf(
-            "$READING/reading/reader/audio/playinfo/?tone_id=${ref.toneId}&$common" to UA_APP,
-            "$API5/reading/reader/audio/playinfo/?tone_id=${ref.toneId}&$common" to UA_APP,
-            "$READING/reading/reader/audio/playinfo/?tone_id=0&item_ids=$encItem&aid=1967&book_id=$encBook" to UA_APP,
-        )
-
-        data class Track(val url: String, val spade: String)
-        var track: Track? = null
-        for ((u, ua) in candidates) {
-            val body = runCatching { get(u, ua) }.getOrDefault("")
-            if (body.isBlank()) continue
-            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
-            val data = root.opt("data")
-            val first = when (data) {
-                is JSONArray -> (0 until data.length()).firstNotNullOfOrNull { data.optJSONObject(it) }
-                is JSONObject -> data.optJSONObject("0") ?: run {
-                    val keys = data.keys()
-                    var found: JSONObject? = null
-                    while (keys.hasNext() && found == null) {
-                        found = data.optJSONObject(keys.next())
-                    }
-                    found ?: if (data.has("main_url") || data.has("play_url")) data else null
-                }
-                else -> null
-            } ?: continue
-
-            val vmObj = first.optJSONObject("video_model")
-                ?: first.optString("video_model").let { s -> if (s.isNotBlank()) runCatching { JSONObject(s) }.getOrNull() else null }
-            val vl = vmObj?.opt("video_list")
-            val v1 = when (vl) {
-                is JSONObject -> vl.optJSONObject("video_1") ?: run {
-                    val ks = vl.keys()
-                    var f: JSONObject? = null
-                    while (ks.hasNext() && f == null) f = vl.optJSONObject(ks.next())
-                    f
-                }
-                is JSONArray -> (0 until vl.length()).firstNotNullOfOrNull { vl.optJSONObject(it) }
-                else -> null
-            }
-            val encInfo = v1?.optJSONObject("encrypt_info")
-                ?: v1?.optString("encrypt_info")?.let { s -> if (s.startsWith("{")) runCatching { JSONObject(s) }.getOrNull() else null }
-                ?: first.optJSONObject("encrypt_info")
-            val u0 = first.optString("main_url").ifBlank { v1?.optString("main_url").orEmpty() }
-                .ifBlank { first.optString("play_url") }
-            val spade = v1?.optString("spade_a").orEmpty().ifBlank { first.optString("spade_a") }
-                .ifBlank { encInfo?.optString("spade_a").orEmpty() }
-                .ifBlank { first.optString("encryption_key") }
-            if (u0.isNotBlank() && u0.startsWith("http")) {
-                track = Track(u0, spade)
-                break
+        data class Track(val urls: List<String>, val spade: String, val encrypted: Boolean)
+        val data = root.opt("data")
+        val rows = ArrayList<JSONObject>()
+        when (data) {
+            is JSONArray -> for (i in 0 until data.length()) data.optJSONObject(i)?.let { rows += it }
+            is JSONObject -> {
+                // 有的接口版本会把 item_id 当 key 返回 map
+                val ks = data.keys()
+                while (ks.hasNext()) data.optJSONObject(ks.next())?.let { rows += it }
+                if (rows.isEmpty() && (data.has("main_url") || data.has("play_url"))) rows += data
             }
         }
-        val chosen = track ?: throw RuntimeException(
-            "番茄音频接口暂返回空包（playinfo HTTP 200 但 0 字节，需设备注册/签名鉴权；toneId=${ref.toneId} itemId=${ref.itemId}）",
-        )
-        val raw = downloadBytes(chosen.url)
-        val plain = if (chosen.spade.isNotBlank()) {
-            runCatching { decryptM4a(raw, spadeKey(chosen.spade)) }.getOrDefault(raw)
+        val first = rows.firstOrNull() ?: throw RuntimeException("番茄 playinfo 没有返回音频数据（itemId=${ref.itemId}）")
+        val vmObj = first.optJSONObject("video_model")
+            ?: first.optString("video_model").let { s -> if (s.isNotBlank()) runCatching { JSONObject(s) }.getOrNull() else null }
+        val vl = vmObj?.opt("video_list")
+        val v1 = when (vl) {
+            is JSONObject -> vl.optJSONObject("video_1") ?: run {
+                val ks = vl.keys()
+                var f: JSONObject? = null
+                while (ks.hasNext() && f == null) f = vl.optJSONObject(ks.next())
+                f
+            }
+            is JSONArray -> (0 until vl.length()).firstNotNullOfOrNull { vl.optJSONObject(it) }
+            else -> null
+        }
+        val encInfo = v1?.optJSONObject("encrypt_info")
+            ?: v1?.optString("encrypt_info")?.let { s -> if (s.startsWith("{")) runCatching { JSONObject(s) }.getOrNull() else null }
+            ?: first.optJSONObject("encrypt_info")
+        val urls = listOfNotNull(
+            first.optString("main_url").takeIf { it.startsWith("http") },
+            first.optString("backup_url").takeIf { it.startsWith("http") },
+            first.optString("play_url").takeIf { it.startsWith("http") },
+            v1?.optString("main_url")?.takeIf { it.startsWith("http") },
+        ).distinct()
+        if (urls.isEmpty()) throw RuntimeException("番茄 playinfo 未返回可播放地址（toneId=${ref.toneId} itemId=${ref.itemId}）")
+        val spade = v1?.optString("spade_a").orEmpty().ifBlank { first.optString("spade_a") }
+            .ifBlank { encInfo?.optString("spade_a").orEmpty() }
+            .ifBlank { first.optString("encryption_key") }
+        val encrypted = first.optBoolean("is_encrypt", false) || spade.isNotBlank()
+        val chosen = Track(urls, spade, encrypted)
+
+        var raw: ByteArray? = null
+        var lastErr: String? = null
+        for (u in chosen.urls) {
+            val r = runCatching { downloadBytes(u) }
+            if (r.isSuccess && r.getOrNull()?.isNotEmpty() == true) {
+                raw = r.getOrNull(); break
+            }
+            lastErr = r.exceptionOrNull()?.message ?: "下载失败"
+        }
+        val audioBytes = raw ?: throw RuntimeException("番茄音频下载失败：${lastErr ?: "无可用 CDN"}")
+        val plain = if (chosen.encrypted) {
+            if (chosen.spade.isBlank()) throw RuntimeException("番茄音频标记为加密但缺少解密密钥")
+            decryptM4a(audioBytes, spadeKey(chosen.spade))
         } else {
-            raw
+            audioBytes
         }
         // 明文流按实际字节特征/URL 决定扩展名，避免 mp3 被误存成 .m4a
         val isMp3 = plain.size > 3 && (String(plain, 0, 3, Charsets.US_ASCII) == "ID3" ||
             (plain[0] == 0xFF.toByte() && (plain[1].toInt() and 0xE0) == 0xE0))
         val ext = when {
             isMp3 -> "mp3"
-            chosen.url.substringBefore('?').endsWith(".mp3", ignoreCase = true) -> "mp3"
+            chosen.urls.first().substringBefore('?').endsWith(".mp3", ignoreCase = true) -> "mp3"
             else -> "m4a"
         }
         val outFile = File(dir, "$baseName.$ext")
@@ -779,16 +811,19 @@ object FanqieAudioProvider : SourceProvider {
         val tmp = File(dir, "$baseName.$ext.tmp")
         tmp.writeBytes(plain)
         if (!tmp.renameTo(outFile)) { outFile.writeBytes(plain); tmp.delete() }
-        ChapterContent(title = "", text = outFile.toURI().toString(), images = emptyList(), nextUrl = "")
+        ChapterContent(title = "", text = fileUri(outFile), images = emptyList(), nextUrl = "")
     }
+
+    private fun fileUri(file: File): String = "file://" + file.absolutePath
 
     private fun downloadBytes(url: String): ByteArray {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 60000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", UA_APP)
-            setRequestProperty("Referer", "$HOST/")
+            // 音频 CDN 带 com.dragon.read UA/Referer 会 403；裸请求或浏览器 UA 才能下
+            setRequestProperty("User-Agent", UA)
+            setRequestProperty("Accept-Encoding", "identity")
         }
         try {
             val code = conn.responseCode

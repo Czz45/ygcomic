@@ -14,8 +14,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
@@ -29,15 +27,18 @@ data class AudioChapter(
 /**
  * 听书播放器 ViewModel（听书源 bookSourceType=1 的 AUDIOBOOK 书）。
  *
- * 与小说阅读器同源：同样从 network_books + 书源目录缓存拿目录（key=sourceJson|bookUrl），
- * 章节 content 返回的 text 就是音频 URL（mp3/m4a）。这里只负责「目录 + 每章音频 URL」，
- * 播放交给 App 级单例 MusicController（复用本地音乐那套 MediaPlayer + 前台服务）。
+ * 只负责目录加载、进度存取和提前预取；真正的按章解析/下载/切章交给
+ * AudiobookPlayback + MusicController，避免"切章时地址还没解析完就去播放"的竞态。
  */
 class AudiobookViewModel(
     private val repo: BookRepository,
     private val store: SettingsStore,
     private val bookId: Long,
 ) : ViewModel() {
+
+    val queueTag: String
+        get() = if (bookId >= 0L) AudiobookPlayback.queueTag(bookId)
+        else "audiobook:temp:${bookUrl.hashCode()}"
 
     private val originJson = Json { ignoreUnknownKeys = true }
 
@@ -53,13 +54,13 @@ class AudiobookViewModel(
     private val _status = MutableStateFlow("正在获取目录…")
     val status: StateFlow<String> = _status.asStateFlow()
 
-    /** 当前章节（目录下标） */
+    /** 当前章节（目录下标）；实际播放中会跟随 MusicController.index 同步 */
     private val _currentChapter = MutableStateFlow(0)
     val currentChapter: StateFlow<Int> = _currentChapter.asStateFlow()
 
-    /** 当前章节的音频 URL（空串=未解析/失败） */
-    private val _currentAudioUrl = MutableStateFlow("")
-    val currentAudioUrl: StateFlow<String> = _currentAudioUrl.asStateFlow()
+    /** 上次听到的章内进度（毫秒），首次装队列时用来恢复播放位置 */
+    private val _startPositionMs = MutableStateFlow(0L)
+    val startPositionMs: StateFlow<Long> = _startPositionMs.asStateFlow()
 
     /** 封面（本地路径或 http URL；Coil 都吃）。空串=无封面，界面画一个占位块。 */
     private val _coverUrl = MutableStateFlow("")
@@ -69,10 +70,6 @@ class AudiobookViewModel(
     private val _author = MutableStateFlow("")
     val author: StateFlow<String> = _author.asStateFlow()
 
-    /** 每章已解析的音频 URL（内存缓存，避免来回重复请求 chapter content） */
-    private val audioCache = HashMap<String, String>()
-
-    /** 书源：主源 sourceJson（取 content 用） */
     private var sourceJson: String = ""
     private var bookUrl: String = ""
     private var contentKey: String = ""
@@ -128,9 +125,10 @@ class AudiobookViewModel(
             savedIndex = t.initialChapterIndex.coerceAtLeast(0)
         } else {
             val allBooks = repo.books.firstOrNull().orEmpty()
-            _title.value = allBooks.firstOrNull { it.id == bookId }?.title ?: ""
-            _coverUrl.value = allBooks.firstOrNull { it.id == bookId }?.coverPath ?: ""
-            _author.value = allBooks.firstOrNull { it.id == bookId }?.sourceLabel ?: ""
+            val book = allBooks.firstOrNull { it.id == bookId }
+            _title.value = book?.title ?: ""
+            _coverUrl.value = book?.coverPath ?: ""
+            _author.value = book?.sourceLabel ?: ""
             val net = runCatching { repo.networkBook(bookId) }.getOrNull()
                 ?: run { _status.value = "这本书没有书源信息"; _loaded.value = true; return }
             srcJson = net.sourceJson
@@ -154,6 +152,10 @@ class AudiobookViewModel(
         sourceJson = srcJson
         bookUrl = bUrl
         contentKey = repo.chapterCacheKey(srcJson, bUrl)
+        AudiobookPlayback.register(
+            queueTag,
+            AudiobookPlayback.BookContext(repo, sourceJson, contentKey, bookUrl),
+        )
 
         // 目录：先读详情页已落库的缓存，没命中再联网
         var list = runCatching { repo.chaptersFor(contentKey) }.getOrNull().orEmpty()
@@ -177,49 +179,35 @@ class AudiobookViewModel(
             }
         }
         if (list.isEmpty()) { _status.value = "目录为空"; _loaded.value = true; return }
-        _chapters.value = list
         val idx = savedIndex.coerceIn(0, list.lastIndex)
+        _chapters.value = list
         _currentChapter.value = idx
+        _startPositionMs.value = savedTime
         _loaded.value = true
         _status.value = ""
-        resolveAudio(idx, savedTime)
+        prefetchAround(idx)
     }
 
-    /** 切到某一章：更新当前章 + 解析该章音频 URL + 存进度。 */
-    fun goChapter(index: Int) {
-        val list = _chapters.value
-        if (index !in list.indices) return
+    /** 用户点目录/上下章：只记当前章并落进度，播放动作由页面调 MusicController。 */
+    fun selectChapter(index: Int) {
+        if (index !in _chapters.value.indices) return
         _currentChapter.value = index
-        _currentAudioUrl.value = ""
-        resolveAudio(index)
         saveProgress(index)
     }
 
-    /** 解析某章的音频 URL（先查内存缓存 → 磁盘正文缓存 → 联网 content） */
-    fun resolveAudio(index: Int, seekToMs: Long = -1L) {
-        val ch = _chapters.value.getOrNull(index) ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val cached = audioCache[ch.url]
-            if (!cached.isNullOrBlank()) {
-                _currentAudioUrl.value = cached
-                return@launch
-            }
-            var url: String? = null
-            val disk = runCatching { repo.cachedChapterContent(contentKey, ch.url) }.getOrNull()
-            if (!disk.isNullOrBlank()) url = disk
-            if (url.isNullOrBlank()) {
-                val res = runCatching { SourceRepository.content(sourceJson, ch.url) }.getOrNull()
-                val text = res?.getOrNull()?.text.orEmpty().trim()
-                url = text
-                if (text.isNotBlank()) {
-                    runCatching { repo.saveChapterContent(contentKey, ch.url, text) }
-                }
-            }
-            if (!url.isNullOrBlank()) {
-                audioCache[ch.url] = url
-                _currentAudioUrl.value = url
-            } else {
-                _status.value = "没拿到这一章的音频地址"
+    /** 自动连播/通知栏切章后，把页面当前章同步到实际播放章。 */
+    fun syncFromPlayback(index: Int) {
+        if (index !in _chapters.value.indices) return
+        if (_currentChapter.value != index) _currentChapter.value = index
+    }
+
+    /** 后台预取当前章与下一章音频；失败静默（真正播到时会再解析并展示错误）。 */
+    fun prefetchAround(index: Int) {
+        val list = _chapters.value
+        for (i in listOf(index, index + 1)) {
+            val ch = list.getOrNull(i) ?: continue
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { AudiobookPlayback.resolve(queueTag, ch.url) }
             }
         }
     }

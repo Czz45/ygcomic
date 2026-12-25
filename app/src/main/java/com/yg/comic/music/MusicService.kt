@@ -169,7 +169,7 @@ class MusicService : Service() {
                                 PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                                 PlaybackState.ACTION_SEEK_TO,
                         )
-                        .setState(stateInt, st.positionMs, 1f)
+                        .setState(stateInt, st.positionMs.coerceAtLeast(0L), st.playbackSpeed.coerceIn(0.5f, 2f))
                         .build()
                 )
             }
