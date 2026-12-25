@@ -161,7 +161,10 @@ fun FrostedScrollStage(
                                 text = line.text,
                                 style = stageLyricStyle(if (isWide) 31f else 27f, FontWeight.ExtraBold),
                                 sweepProvider = {
-                                    LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd)
+                                    LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, index))
+                                },
+                                pixelFracProvider = { lay ->
+                                    sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, index), lay, 0f)
                                 },
                                 unsungColor = Color.White.copy(alpha = 0.48f),
                                 sungColors = listOf(Color.White, Color.White, cover.palette.accent),
@@ -455,7 +458,10 @@ private fun AmLyricSlots(
                                 text = shownText,
                                 style = stageLyricStyle(if (isWide) 27f else 23f, FontWeight.ExtraBold),
                                 sweepProvider = {
-                                    LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd)
+                                    LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx))
+                                },
+                                pixelFracProvider = { lay ->
+                                    sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx), lay, 0f)
                                 },
                                 unsungColor = Color.White.copy(alpha = 0.52f),
                                 sungColors = listOf(Color.White, cover.palette.accent),

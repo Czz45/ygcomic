@@ -501,12 +501,16 @@ private fun msMeasureLine(
 private fun DrawScope.msDrawLyrics(
     line: LyricLine, lay: MsLineLayout, posMs: Long,
     gold: Color, pale: Color, accent: Color,
+    effEnd: Long = line.endMs,
 ) {
     val lr = lay.result
     val lw = lr.size.width.toFloat()
     val ox = lay.topLeft.x
     val oy = lay.topLeft.y
-    val sung = LyricStageMath.sweepOverallProgress(line, posMs)
+    val sung = LyricStageMath.sweepOverallProgress(line, posMs, effEnd)
+
+    // 373：真实字形像素边界（不再是 字数比例×整宽）
+    val fracX = if (lw > 0f) (sweepPixelX(line, posMs, effEnd, lr, 0f) / lw).coerceIn(0f, 1f) else sung
 
     // (0) 无硬边椭圆：文字本体用柔黑投影保证可读（Compose 的 drawText 没有 shadow，
     //     改用 nativeCanvas + Paint.setShadowLayer 画英文/中文文字不可行——文字由 Compose 排版，
@@ -528,7 +532,7 @@ private fun DrawScope.msDrawLyrics(
     drawText(textLayoutResult = lr, color = Color(0xFFB8C4DC).copy(alpha = 0.82f), topLeft = lay.topLeft)
 
     // (2) 已唱：暖金白高亮（clipRect 裁到已唱字符区间），与未唱拉开明显色差
-    val clipX = ox + lw * sung
+    val clipX = ox + lw * fracX
     if (sung > 0f) {
         clipRect(left = 0f, top = 0f, right = clipX, bottom = 0f + 99999f) {
             drawText(textLayoutResult = lr, color = gold.copy(alpha = 0.30f), topLeft = Offset(ox, oy + 2f))
@@ -538,7 +542,7 @@ private fun DrawScope.msDrawLyrics(
     }
 
     // (3) 扫描光带：正在唱的那个字符处一条竖向微亮光条
-    val sweepX = ox + lw * sung
+    val sweepX = ox + lw * fracX
     if (sung > 0.001f && sung < 0.999f) {
         drawRect(
             Brush.horizontalGradient(
@@ -661,7 +665,8 @@ fun MoonStairwayStage(
 
             // 4) 歌词（大号暖金/月白逐词扫光）
             if (curLine != null && layout != null) {
-                msDrawLyrics(curLine, layout, posMs, gold, pale, pal.accent)
+                msDrawLyrics(curLine, layout, posMs, gold, pale, pal.accent,
+                    effEnd = LyricStageMath.sweepEndMs(lines, idx))
             }
 
             // 5) 底部曲名小字（极小、低透明、去 .wav 扩展名）

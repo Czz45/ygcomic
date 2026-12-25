@@ -479,7 +479,8 @@ fun GeometricStage(
                 SweepLyricText(
                     text = keyword.ifBlank { line.text },
                     style = stageLyricStyle(if (isWide) 52f else 40f, FontWeight.Black),
-                    sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd) },
+                    sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex)) },
+                    pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex), lay, 0f) },
                     unsungColor = Color.White.copy(alpha = 0.55f),
                     sungColors = listOf(cover.palette.accent, Color.White),
                     textAlign = TextAlign.Start,
@@ -617,7 +618,7 @@ fun PvShortStage(
             val ch = constraints.maxHeight.toFloat()
             val posMs = posProvider()
             val effEnd = LyricStageMath.effectiveEndMs(lines, curIndex)
-            val sweep = { LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd) }
+            val sweep = { LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex)) }
 
             when (comp) {
                 0 -> {
@@ -631,6 +632,7 @@ fun PvShortStage(
                             text = line.text,
                             style = stageLyricStyle(if (isWide) 46f else 35f, FontWeight.Black),
                             sweepProvider = sweep,
+                            pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex), lay, 0f) },
                             unsungColor = Color.White.copy(alpha = 0.40f),
                             sungColors = listOf(cover.palette.accent, Color.White),
                             textAlign = TextAlign.Start,
@@ -663,6 +665,7 @@ fun PvShortStage(
                             text = line.text,
                             style = stageLyricStyle(if (isWide) 52f else 40f, FontWeight.Black),
                             sweepProvider = sweep,
+                            pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex), lay, 0f) },
                             unsungColor = Color.White.copy(alpha = 0.36f),
                             sungColors = listOf(Color.White, cover.palette.secondary),
                         )
@@ -675,6 +678,7 @@ fun PvShortStage(
                             text = line.text,
                             style = stageLyricStyle(if (isWide) 40f else 32f, FontWeight.Black),
                             sweepProvider = sweep,
+                            pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex), lay, 0f) },
                             unsungColor = Color.White.copy(alpha = 0.45f),
                             sungColors = listOf(cover.palette.glow, Color.White),
                             textAlign = TextAlign.End,
@@ -830,7 +834,8 @@ fun PixelJourneyStage(
                 SweepLyricText(
                     text = line.text,
                     style = stageLyricStyle(if (isWide) 28f else 22f, FontWeight.ExtraBold),
-                    sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd) },
+                    sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex)) },
+                    pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, curIndex), lay, 0f) },
                     unsungColor = Color.White.copy(alpha = 0.45f),
                     sungColors = listOf(cover.palette.accent, Color.White),
                 )

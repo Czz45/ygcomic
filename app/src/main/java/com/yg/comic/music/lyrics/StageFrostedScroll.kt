@@ -157,7 +157,7 @@ fun DefaultFrostedStage(
                     drawActiveLine(
                         layout = layout, line = lines[i], posMs = posMs,
                         x = drawX, y = drawY, scale = s,
-                        effEnd = LyricStageMath.effectiveEndMs(lines, i),
+                        effEnd = LyricStageMath.sweepEndMs(lines, i),
                     )
                 } else {
                     drawText(textLayoutResult = layout, color = Color.White.copy(alpha = alpha), topLeft = Offset(drawX, drawY))
@@ -224,11 +224,13 @@ private fun DrawScope.drawActiveLine(
         }
         return
     }
-    // 普通 LRC 行：按整句 sweep 比例点亮
+    // 普通 LRC 行：按整句 sweep 比例点亮（373：用真实字形像素边界）
     val frac = LyricStageMath.sweepOverallProgress(line, posMs, effEnd)
     drawText(textLayoutResult = layout, color = Color.White.copy(alpha = 0.42f), topLeft = Offset(x, y))
     if (frac > 0.001f) {
-        val right = x + layout.size.width * frac
+        val lw = layout.size.width.toFloat()
+        val fracX = if (lw > 0f) (sweepPixelX(line, posMs, effEnd, layout, 0f) / lw).coerceIn(0f, 1f) else frac
+        val right = x + lw * fracX
         clipRect(x, y, right, y + layout.size.height) {
             drawText(textLayoutResult = layout, color = Color.White, topLeft = Offset(x, y))
         }

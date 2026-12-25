@@ -157,6 +157,7 @@ private fun DrawScope.drawAmColumn(
         drawAmRow(
             layout = layout, line = lines[i], posMs = posMs, active = i == active,
             dist = abs(i - active), x = originX, y = y, colW = colW, fontPx = fontPx,
+            effEnd = LyricStageMath.sweepEndMs(lines, i),
         )
     }
     var yDown = centerY + activeLayout.size.height / 2f + 4f
@@ -168,6 +169,7 @@ private fun DrawScope.drawAmColumn(
         drawAmRow(
             layout = layout, line = lines[i], posMs = posMs, active = false,
             dist = abs(i - active), x = originX, y = yDown, colW = colW, fontPx = fontPx,
+            effEnd = LyricStageMath.sweepEndMs(lines, i),
         )
         yDown += layout.size.height + 4f
     }
@@ -183,6 +185,7 @@ private fun DrawScope.drawAmRow(
     y: Float,
     colW: Float,
     fontPx: Float,
+    effEnd: Long = line.endMs,
 ) {
     // paintRows 规则：active 1 / previous .36 / 其余 max(.06, .30*.87^(dist-1))
     val alpha = when {
@@ -235,10 +238,12 @@ private fun DrawScope.drawAmRow(
             }
         }
     } else {
-        // 普通 LRC：整句按占比点亮
-        val frac = LyricStageMath.sweepOverallProgress(line, posMs, line.endMs)
+        // 普通 LRC：整句按占比点亮（373：真实字形像素边界 + sweepEndMs 收敛）
+        val frac = LyricStageMath.sweepOverallProgress(line, posMs, effEnd)
         if (frac > 0.001f) {
-            val right = x + layout.size.width * frac
+            val lw = layout.size.width.toFloat()
+            val fracX = if (lw > 0f) (sweepPixelX(line, posMs, effEnd, layout, 0f) / lw).coerceIn(0f, 1f) else frac
+            val right = x + lw * fracX
             clipRect(x, y + lift - fontPx, right, y + lift + layout.size.height + fontPx) {
                 drawText(textLayoutResult = layout, color = Color.White, topLeft = Offset(x, y + lift))
             }

@@ -361,7 +361,8 @@ fun SandGlitterStage(
 
             // 3) 歌词层：未唱=彩砂颗粒挂字形，已唱=珠光金点亮
             if (curLine != null && layout != null) {
-                sgDrawLyrics(curLine, layout, glyphPts, posMs, lp, size.width, size.height, pPrim, pSec, pAcc)
+                sgDrawLyrics(curLine, layout, glyphPts, posMs, lp, size.width, size.height, pPrim, pSec, pAcc,
+                    effEnd = LyricStageMath.sweepEndMs(lines, idx))
             }
 
             // 4) 前景虚焦 bokeh 光斑
@@ -510,17 +511,19 @@ private fun DrawScope.sgDrawLyrics(
     lp: Float,
     w: Float, h: Float,
     pPrim: Color, pSec: Color, pAcc: Color,
+    effEnd: Long = line.endMs,
 ) {
     val lr = layout.result
     val lw = lr.size.width.toFloat()
     val lh = lr.size.height.toFloat()
     val ox = layout.topLeft.x
     val oy = layout.topLeft.y
-    val sung = LyricStageMath.sweepOverallProgress(line, posMs)
+    val sung = LyricStageMath.sweepOverallProgress(line, posMs, effEnd)
     val sungChars = (line.text.length * sung).toInt().coerceIn(0, line.text.length)
 
-    // 已唱比例按像素裁切
-    val clipX = ox + lw * sung
+    // 已唱比例按像素裁切（373：真实字形边界像素，不再是字数比例）
+    val fracX = if (lw > 0f) (sweepPixelX(line, posMs, effEnd, lr, 0f) / lw).coerceIn(0f, 1f) else sung
+    val clipX = ox + lw * fracX
 
     // (a) 未唱：奶油白填充 + 一圈细窄深蓝紫描边（在亮青/深紫流体上都清清楚楚）
     val nc = drawContext.canvas.nativeCanvas

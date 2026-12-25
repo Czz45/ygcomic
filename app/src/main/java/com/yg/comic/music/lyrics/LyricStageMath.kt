@@ -36,6 +36,24 @@ object LyricStageMath {
         }
     }
 
+    /**
+     * 373：给「扫光推进」用的行结束时间。
+     *
+     * 普通 LRC 的 line.endMs 常常是下一句的 beginMs（句间伴奏空白也被算进扫光），
+     * 导致人早唱完了亮条还在慢慢扫。这里把扫光推进窗口收敛到句长的一个比例：
+     *   begin + minOf(span, maxOf(1600L, minOf(6000L, span * 0.75f)))
+     * 即 75% 的句长，至少 1.6 秒、最多 6 秒（剩余句尾空白保持「已唱完」不动）。
+     * 逐词模式（isWordLevel）返回原 [effectiveEndMs]。
+     */
+    fun sweepEndMs(lines: List<LyricLine>, index: Int): Long {
+        val line = lines.getOrNull(index) ?: return 0L
+        val effEnd = effectiveEndMs(lines, index)
+        if (line.isWordLevel) return effEnd
+        val span = (effEnd - line.beginMs).coerceAtLeast(1L)
+        val capped = minOf(span, maxOf(1600L, minOf(6000L, (span * 0.75f).toLong())))
+        return line.beginMs + capped
+    }
+
     /** 单行（含无逐词普通 LRC）的整句线性推进比例 0..1。 */
     fun lineSpanProgress(line: LyricLine, positionMs: Long, effectiveEndMs: Long = line.endMs): Float {
         val span = (effectiveEndMs - line.beginMs).coerceAtLeast(1L)
@@ -97,6 +115,28 @@ object LyricStageMath {
             frac = max(frac, reached / total)
         }
         return frac.coerceIn(0f, 1f)
+    }
+
+    /**
+     * 373：把「0..1 的总字符进度」映射成真实文字像素 x。
+     *
+     * [boundaries] 是长度 n+1 的字符右边界 x 数组（boundaries[0] 通常是行首 0，
+     * boundaries[i] 是第 i 个字符的右边缘；boundaries[n] 是末字符右边缘）。
+     * 进度按「字符序号 = progress * n」定位：落在哪个字符区间就在该区间的
+     * boundaries[i]..boundaries[i+1] 之间线性插值，输入输出都 coerce。
+     * 这是纯函数（窗口宽度不等时也不会「按字数等分」切错字）。
+     */
+    fun progressToX(progress: Float, boundaries: FloatArray): Float {
+        if (boundaries.isEmpty()) return 0f
+        if (boundaries.size == 1) return boundaries[0]
+        val p = progress.coerceIn(0f, 1f)
+        val n = boundaries.size - 1
+        val scaled = p * n
+        val i = scaled.toInt().coerceIn(0, n - 1)
+        val local = (scaled - i).coerceIn(0f, 1f)
+        val a = boundaries[i]
+        val b = boundaries[i + 1]
+        return (a + (b - a) * local).coerceIn(minOf(a, b), maxOf(a, b))
     }
 
     /** 当前正在唱的词下标（无则 -1；普通 LRC 返回 -1）。 */

@@ -69,7 +69,7 @@ class LyricRepository(private val context: Context) {
         val tried = ArrayList<String>()
 
         // 0) 本地 .lrc 永远优先（不读网络缓存、不发网络请求）
-        val local = runCatching { findLocalLrc(trackUri, folderUri) }.getOrElse { e ->
+        val local = runCatching { findLocalLrc(trackUri, folderUri, artist) }.getOrElse { e ->
             if (e is CancellationException) throw e
             LocalLookupResult(null, "local_err:${e.javaClass.simpleName}")
         }
@@ -164,7 +164,7 @@ class LyricRepository(private val context: Context) {
      *    优先同层精确同名，最后任一目录里匹配。
      * 3. 读到的字节用 [LyricMatch.decodeLocalLrc]（UTF-8 / UTF-16 BOM / GBK）。
      */
-    private fun findLocalLrc(trackUri: String, folderUri: String?): LocalLookupResult {
+    private fun findLocalLrc(trackUri: String, folderUri: String?, artist: String = ""): LocalLookupResult {
         val u = Uri.parse(trackUri)
         val seg = u.lastPathSegment
         val base = LyricMatch.localBaseName(seg)
@@ -172,7 +172,7 @@ class LyricRepository(private val context: Context) {
 
         // (a) 同目录优先（document uri 的父目录）
         val siblings = runCatching { listSiblingDocs(u) }.getOrNull() ?: emptyList()
-        val direct = pickBest(siblings, base)
+        val direct = pickBest(siblings, base, artist)
         if (direct != null) {
             val text = readLrcText(direct)
             if (text != null) return LocalLookupResult(text, "sibling")
@@ -183,7 +183,7 @@ class LyricRepository(private val context: Context) {
         if (treeUri != null) {
             val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
             if (root != null) {
-                val hit = bfsFindLrc(root, base)
+                val hit = bfsFindLrc(root, base, artist)
                 if (hit != null) {
                     val text = readLrcText(hit)
                     if (text != null) return LocalLookupResult(text, "tree")
@@ -231,27 +231,43 @@ class LyricRepository(private val context: Context) {
         }.getOrNull() ?: emptyList()
     }
 
-    private fun pickBest(files: List<DocumentFile>, base: String): DocumentFile? {
+    /**
+     * 373：同分时按 artist 匹配优先。
+     * 候选文件名（去扩展名）包含 artist（忽略大小写）→ 返回 true。
+     */
+    private fun artistMatches(candidateName: String?, artist: String): Boolean {
+        val a = artist.trim().lowercase()
+        if (a.isEmpty()) return false
+        val n = (candidateName ?: "").lowercase()
+        return n.contains(a)
+    }
+
+    private fun pickBest(files: List<DocumentFile>, base: String, artist: String = ""): DocumentFile? {
         var best: DocumentFile? = null
         var bestLevel = 0
+        var bestArtist = false
         for (f in files) {
             if (!f.isFile) continue
             val lvl = LyricMatch.localLrcMatchLevel(base, f.name)
-            if (lvl > bestLevel) {
+            val am = artistMatches(f.name, artist)
+            // level 高者优先；同级时 artist 命中者优先
+            if (lvl > bestLevel || (lvl == bestLevel && lvl > 0 && am && !bestArtist)) {
                 bestLevel = lvl
                 best = f
-                if (lvl == 2) break
+                bestArtist = am
+                if (lvl == 2 && am) break
             }
         }
         return best
     }
 
     /** BFS 递归（限深 4，限查 2000 条目），找 .lrc。 */
-    private fun bfsFindLrc(root: DocumentFile, base: String): DocumentFile? {
+    private fun bfsFindLrc(root: DocumentFile, base: String, artist: String = ""): DocumentFile? {
         var visited = 0
         val queue = ArrayDeque<Pair<DocumentFile, Int>>()
         queue.add(root to 0)
         var fallback: DocumentFile? = null
+        var fallbackArtist = false
         while (queue.isNotEmpty()) {
             val (dir, depth) = queue.removeFirst()
             val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
@@ -263,7 +279,13 @@ class LyricRepository(private val context: Context) {
                 } else if (f.isFile) {
                     val lvl = LyricMatch.localLrcMatchLevel(base, f.name)
                     if (lvl == 2) return f
-                    if (lvl == 1 && fallback == null) fallback = f
+                    if (lvl == 1) {
+                        val am = artistMatches(f.name, artist)
+                        if (fallback == null || (am && !fallbackArtist)) {
+                            fallback = f
+                            fallbackArtist = am
+                        }
+                    }
                 }
             }
         }

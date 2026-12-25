@@ -438,7 +438,8 @@ fun CrtSignalStage(
             tick
             val posMs = posProvider()
             val curLine = lines.getOrNull(idx)
-            val lineProg = if (curLine != null) LyricStageMath.lineSpanProgress(curLine, posMs).coerceIn(0f, 1f) else 0f
+            val effEnd = LyricStageMath.sweepEndMs(lines, idx)
+            val lineProg = if (curLine != null) LyricStageMath.lineSpanProgress(curLine, posMs, effEnd).coerceIn(0f, 1f) else 0f
             val energy = (0.30f + 0.70f * lineProg).coerceIn(0f, 1f)
             val beat = crtBeatPulse(posMs)
             val phosphor = CRT_PHOSPHORS[(idx).mod(CRT_PHOSPHORS.size)]
@@ -524,7 +525,9 @@ fun CrtSignalStage(
                 val lh = lay.size.height.toFloat()
                 val tx = ml + (mw - lw) / 2f
                 val ty = mt + (mh - lh) / 2f
-                val sweep = LyricStageMath.sweepOverallProgress(curLine, posMs).coerceIn(0f, 1f)
+                val sweep = LyricStageMath.sweepOverallProgress(curLine, posMs, effEnd).coerceIn(0f, 1f)
+                // 373：真实字形像素边界（左右边界相对布局左缘），替代 lw*sweep
+                val sweepX = if (lw > 0f) sweepPixelX(curLine, posMs, effEnd, lay, 0f).coerceIn(0f, lw) else lw * sweep
                 // 换句后 350ms 的 glitch 窗（平方衰减）；稳态绝对不画重影
                 val sinceBegin = (posMs - curLine.beginMs).coerceAtLeast(0L).toFloat()
                 val g = (1f - (sinceBegin / 350f).coerceIn(0f, 1f)).let { it * it }
@@ -533,7 +536,7 @@ fun CrtSignalStage(
                 drawText(lay, color = phosphor.copy(alpha = 0.58f), topLeft = Offset(tx, ty))
 
                 // 已唱部分：clip 到 sweep 区间，极薄外发光 + 纯色填充 + 亮芯（全部 FILL，无偏移）
-                clipRect(tx - 6f, ty - 8f, tx + lw * sweep, ty + lh + 8f) {
+                clipRect(tx - 6f, ty - 8f, tx + sweepX, ty + lh + 8f) {
                     drawText(lay, color = phosphor.copy(alpha = 0.30f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.035f))
                     drawText(lay, color = Color(0xFF55FF99), topLeft = Offset(tx, ty))
                     drawText(lay, color = Color(0xFFF2FFF6), topLeft = Offset(tx, ty))
@@ -548,7 +551,7 @@ fun CrtSignalStage(
 
                 // scanning beam at the sweep edge（细线，不画粗方块）
                 if (sweep < 0.995f) {
-                    val xx = tx + lw * sweep
+                    val xx = tx + sweepX
                     drawRect(color = phosphor.copy(alpha = 0.18f), topLeft = Offset(xx - 5f, ty - 4f), size = Size(10f, lh + 8f))
                     drawRect(color = Color.White.copy(alpha = 0.75f), topLeft = Offset(xx - 1.25f, ty - 4f), size = Size(2.5f, lh + 8f))
                 }

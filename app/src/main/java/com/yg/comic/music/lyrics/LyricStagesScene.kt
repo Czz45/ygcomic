@@ -266,7 +266,8 @@ private fun VinylLyricSlots(
                         SweepLyricText(
                             text = line.text,
                             style = stageLyricStyle(if (isWide) 30f else 23f, FontWeight.ExtraBold),
-                            sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd) },
+                            sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx)) },
+                                pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx), lay, 0f) },
                             unsungColor = Color.White.copy(alpha = 0.46f),
                             sungColors = listOf(Color.White, accent, Color.White),
                             modifier = Modifier
@@ -357,7 +358,8 @@ fun ScatteredStage(
                             SweepLyricText(
                                 text = line.text,
                                 style = stageLyricStyle(if (isWide) 28f else 23f, FontWeight.ExtraBold),
-                                sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd) },
+                                sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx)) },
+                                pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx), lay, 0f) },
                                 unsungColor = Color.White.copy(alpha = 0.45f),
                                 sungColors = listOf(cover.palette.accent, Color.White),
                             )
@@ -445,7 +447,8 @@ fun DepthOverlayStage(
                             SweepLyricText(
                                 text = line.text,
                                 style = stageLyricStyle(if (isWide) 31f else 25f, FontWeight.ExtraBold),
-                                sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd) },
+                                sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx)) },
+                                pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx), lay, 0f) },
                                 unsungColor = Color.White.copy(alpha = 0.42f),
                                 sungColors = listOf(Color.White, cover.palette.accent),
                             )
@@ -637,7 +640,8 @@ fun Room3DStage(
                             SweepLyricText(
                                 text = line.text,
                                 style = stageLyricStyle(if (isWide) 30f else 24f, FontWeight.ExtraBold),
-                                sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), effEnd) },
+                                sweepProvider = { LyricStageMath.sweepOverallProgress(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx)) },
+                                pixelFracProvider = { lay -> sweepPixelFraction(line, posProvider(), LyricStageMath.sweepEndMs(lines, idx), lay, 0f) },
                                 unsungColor = Color(0xFF8EA2D6).copy(alpha = 0.55f),
                                 sungColors = listOf(Color.White, cover.palette.secondary, cover.palette.accent),
                             )

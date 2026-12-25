@@ -47,8 +47,11 @@ object LyricMatch {
     /**
      * 候选 .lrc 文件名与歌曲 base 的匹配等级：
      *  2 = 精确同名（大小写不敏感，.lrc 扩展名）
-     *  1 = 宽松匹配（`歌名 - 歌手.lrc` / 去括号后同名）
+     *  1 = 宽松匹配（归一化后同名，或一方包含另一方且长度相近——见 [isPlausibleLrcNameMatch]）
      *  0 = 不匹配
+     *
+     * 373：收紧掉原来 `lc.startsWith(lb)` 这种「只要开头沾上就算命中」的宽规则——
+     * 「晴天」会被「晴天娃娃」「晴天 - 某歌手 (Live)」之类抢走、甚至把别的歌的 LRC 硬塞过来。
      */
     fun localLrcMatchLevel(base: String, candidateName: String?): Int {
         val cn = candidateName ?: return 0
@@ -57,12 +60,36 @@ object LyricMatch {
         val b = base.trim()
         if (b.isEmpty()) return 0
         if (cBase.equals(b, ignoreCase = true)) return 2
-        val lb = looseBase(b)
-        val lc = looseBase(cBase)
-        if (lb.isNotEmpty() && lb == lc) return 1
-        // `歌名 - 歌手.lrc`：候选 base 以「歌名 -」开头
-        if (lb.isNotEmpty() && lc.startsWith(lb)) return 1
+        if (isPlausibleLrcNameMatch(b, cn)) return 1
         return 0
+    }
+
+    /** 373：文件名归一化（去扩展名、去括号内标签、去「 - 歌手」后缀、空白压缩、小写）。 */
+    fun normalizeLrcName(s: String): String {
+        var t = s.substringBeforeLast('.', s).trim()
+        t = BRACKET_JUNK.replace(t, " ")
+        val dash = t.indexOf(" - ")
+        if (dash > 0) t = t.substring(0, dash)
+        return t.replace(Regex("""\s+"""), " ").trim().lowercase()
+    }
+
+    /**
+     * 373：收紧后的本地 .lrc 名字匹配（[lyricRepo] 的 sibling / tree 候选筛选都用它）。
+     * 规则：去扩展名/去括号内歌手或画质标签/归一化空白大小写后，
+     *  - 与歌曲标题一致 → true；
+     *  - 或一方包含另一方，且 较短者长度 ≥ 较长者的 0.75 且长度差 ≤ 4 → true；
+     *  - 其余一律 false（只有一两个字碰巧包含的也拒绝）。
+     */
+    fun isPlausibleLrcNameMatch(trackTitle: String, lrcFileName: String): Boolean {
+        val a = normalizeLrcName(trackTitle)
+        val b = normalizeLrcName(lrcFileName)
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        val shorter = minOf(a.length, b.length)
+        val longer = maxOf(a.length, b.length)
+        if (longer - shorter > 4) return false
+        if (shorter * 4 < longer * 3) return false   // shorter < 0.75 * longer
+        return a.contains(b) || b.contains(a)
     }
 
     // ---------- 匹配打分 ----------

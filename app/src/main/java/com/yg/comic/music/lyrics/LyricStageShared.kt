@@ -267,6 +267,9 @@ fun SweepLyricText(
     sungColors: List<Color> = listOf(Color.White, Color(0xFFD8F3FF)),
     textAlign: TextAlign = TextAlign.Center,
     drawEdgeBar: Boolean = true,
+    // 373：可选「真实字形像素比例」提供器（0..1，按字符边界像素算出的裁切比例）。
+    // 传了就用它当裁切右边界（替代 sweepProvider 的字数比例），保证亮条落在真实字缝上。
+    pixelFracProvider: ((androidx.compose.ui.text.TextLayoutResult) -> Float)? = null,
 ) {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
@@ -280,6 +283,7 @@ fun SweepLyricText(
         }
         val hDp = with(density) { layout.size.height.toDp() }
         val latestSweep = rememberUpdatedState(sweepProvider)
+        val latestPixelFrac = rememberUpdatedState(pixelFracProvider)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -299,8 +303,10 @@ fun SweepLyricText(
                         // 第一遍：未唱暗色底字
                         drawText(textLayoutResult = layout, color = unsungColor, topLeft = Offset(x0, 0f))
                         val frac = latestSweep.value().coerceIn(0f, 1f)
+                        val pixelFrac = latestPixelFrac.value?.invoke(layout)?.coerceIn(0f, 1f)
                         if (frac > 0.001f) {
-                            val right = (x0 + layoutW * frac).coerceIn(0f, size.width)
+                            val useFrac = pixelFrac ?: frac
+                            val right = (x0 + layoutW * useFrac).coerceIn(0f, size.width)
                             clipRect(left = 0f, top = 0f, right = right, bottom = size.height) {
                                 drawText(textLayoutResult = layout, brush = brush, topLeft = Offset(x0, 0f))
                             }

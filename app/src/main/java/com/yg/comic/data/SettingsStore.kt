@@ -92,6 +92,8 @@ class SettingsStore(private val context: Context) {
         // 目录智能排序（小说/漫画阅读器目录弹窗共用开关，默认关=按源顺序）
         val SMART_TOC_SORT = booleanPreferencesKey("smart_toc_sort")
         val LYRIC_EFFECT = stringPreferencesKey("lyric_effect")
+        // 373：歌词整体时间校准偏移（毫秒，默认 0；正数=歌词晚点出，负数=提前）
+        val LYRIC_OFFSET_MS = longPreferencesKey("lyric_offset_ms")
     }
 
     /** WebDAV 备份配置（服务器地址、账号、密码、目录）。目录默认 legado，与阅读App保持一致。 */
@@ -527,4 +529,11 @@ class SettingsStore(private val context: Context) {
     /** 歌词页当前特效（11 选 1，持久化）。键值见 com.yg.comic.music.lyrics.LyricEffects。 */
     val lyricEffect: Flow<String> = context.dataStore.data.map { it[Keys.LYRIC_EFFECT] ?: "classic" }
     suspend fun setLyricEffect(v: String) = context.dataStore.edit { it[Keys.LYRIC_EFFECT] = v }
+
+    // ===== 373 歌词时间校准 =====
+    /** 歌词整体时间偏移（毫秒，正数=歌词晚点出/晚点亮，负数=提前）。范围 -10000..10000。 */
+    val lyricOffsetMs: Flow<Long> = context.dataStore.data.map { (it[Keys.LYRIC_OFFSET_MS] ?: 0L).coerceIn(-10000L, 10000L) }
+    suspend fun setLyricOffsetMs(value: Long) = context.dataStore.edit {
+        it[Keys.LYRIC_OFFSET_MS] = value.coerceIn(-10000L, 10000L)
+    }
 }

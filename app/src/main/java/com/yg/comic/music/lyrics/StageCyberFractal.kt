@@ -402,7 +402,7 @@ fun CyberFractalStage(
             val posMs = posProvider()
             val t = posMs / 1000f
             val curLine = lines.getOrNull(idx)
-            val lineProg = if (curLine != null) LyricStageMath.lineSpanProgress(curLine, posMs).coerceIn(0f, 1f) else 0f
+            val lineProg = if (curLine != null) LyricStageMath.lineSpanProgress(curLine, posMs, LyricStageMath.sweepEndMs(lines, idx)).coerceIn(0f, 1f) else 0f
             val energy = (0.30f + 0.70f * lineProg).coerceIn(0f, 1f)
             val beat = cyBeatPulse(posMs)
             val glitch = if (curLine != null) (1f - LyricEffectMath.enterProgress(curLine, posMs, 550L)).coerceIn(0f, 1f) else 0f

@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -127,9 +130,16 @@ fun LyricsScreen(
     val effect = LyricEffect.byKey(effectKey)
     var showEffectPanel by remember { mutableStateOf(false) }
 
+    // 373：歌词整体校时偏移（正数=歌词晚点出，负数=提前），持久化。
+    val lyricOffset by store.lyricOffsetMs.collectAsStateWithLifecycle(initialValue = 0L)
+    var showOffsetPanel by remember { mutableStateOf(false) }
+    val offsetState = rememberUpdatedState(lyricOffset)
+
     val clock = rememberLyricClock(controller)
-    val posMs = clock.positionMs
-    val posProvider = remember { { clock.positionMs } }
+    // 373：带校时偏移的歌词位置（posMs = clock.positionMs + lyricOffset）
+    val posMs = clock.positionMs + lyricOffset
+    // 稳定 lambda：读最新偏移，偏移变化立即生效（Stage 与 rememberCurrentLineIndex 都用它）
+    val posProvider = remember { { clock.positionMs + offsetState.value } }
     val stageCoverArt = rememberStageCoverArt(context, track?.trackUri)
 
     LaunchedEffect(track?.trackUri, attempt) {
@@ -182,7 +192,8 @@ fun LyricsScreen(
                     posProvider = posProvider,
                     onSeek = { idx ->
                         val l = lines.getOrNull(idx) ?: return@LyricsStageHost
-                        controller.seekTo(l.beginMs)
+                        // 373：抵消校时偏移，保证点哪句跳哪句
+                        controller.seekTo((l.beginMs - offsetState.value).coerceAtLeast(0L))
                     },
                     cover = stageCoverArt,
                     isWide = landscape,
@@ -200,7 +211,7 @@ fun LyricsScreen(
 
         // 点屏幕空白处：HUD 可见 → 立即隐藏；HUD 隐藏 → 呼出。
         // 用 Initial pass 只「观察」不消费 → 不抢舞台的歌词 seek、也不抢 HUD 按钮的 clickable。
-        if (!showEffectPanel) {
+        if (!showEffectPanel && !showOffsetPanel) {
             Box(
                 Modifier.fillMaxSize().pointerInput(Unit) {
                     awaitEachGesture {
@@ -219,7 +230,7 @@ fun LyricsScreen(
 
         // 4 秒无触摸自动隐藏
         LaunchedEffect(hudVisible, hudTick) {
-            if (hudVisible && !showEffectPanel) {
+            if (hudVisible && !showEffectPanel && !showOffsetPanel) {
                 kotlinx.coroutines.delay(4000)
                 hudVisible = false
             }
@@ -239,6 +250,7 @@ fun LyricsScreen(
                     onBack = onBack,
                     onOpenEffects = { showEffectPanel = true },
                     onToggleRotate = { landscape = !landscape },
+                    onOpenOffset = { showOffsetPanel = true },
                 )
             }
         }
@@ -270,6 +282,18 @@ fun LyricsScreen(
                     hudTick += 1
                 },
                 onDismiss = { showEffectPanel = false; hudTick += 1 },
+            )
+        }
+
+        // 373：歌词时间校准面板
+        if (showOffsetPanel) {
+            LyricOffsetPanel(
+                offsetMs = lyricOffset,
+                onSet = { v ->
+                    scope.launch { store.setLyricOffsetMs(v) }
+                    hudTick += 1
+                },
+                onDismiss = { showOffsetPanel = false; hudTick += 1 },
             )
         }
     }
@@ -404,6 +428,7 @@ private fun LyricsTopBar(
     onBack: () -> Unit,
     onOpenEffects: () -> Unit,
     onToggleRotate: () -> Unit,
+    onOpenOffset: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -426,6 +451,14 @@ private fun LyricsTopBar(
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Palette, "特效 ${effect.label}", tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+        // 373：歌词校时入口
+        Box(
+            Modifier.size(44.dp).clickable(onClick = onOpenOffset)
+                .semantics { contentDescription = "歌词校时" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("校时", color = Color.White, fontSize = 12.sp)
         }
         Box(
             Modifier.size(44.dp).clickable(onClick = onToggleRotate),
@@ -571,5 +604,71 @@ private fun LyricEffectPanel(
                 }
             }
         }
+    }
+}
+
+// ============================ 373 歌词时间校准面板 ============================
+
+/** 373：展示当前校时偏移（正=歌词晚点出，负=提前），±0.1s / ±0.5s 步进 + 归零。 */
+@Composable
+private fun LyricOffsetPanel(
+    offsetMs: Long,
+    onSet: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val secs = offsetMs / 1000f
+    val sign = when {
+        offsetMs > 0 -> "+"
+        offsetMs < 0 -> "-"
+        else -> ""
+    }
+    val absSecs = kotlin.math.abs(secs)
+    val stateText = when {
+        offsetMs == 0L -> "当前：0.0 秒（未偏移）"
+        offsetMs > 0 -> "当前：${sign}${"%.1f".format(absSecs)} 秒（歌词整体延后）"
+        else -> "当前：${sign}${"%.1f".format(absSecs)} 秒（歌词整体提前）"
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth(0.86f)
+                .background(Color(0xFF1C1C21), RoundedCornerShape(20.dp))
+                .clickable(enabled = false) {}
+                .padding(18.dp),
+        ) {
+            Text("歌词时间校准", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            Text(stateText, color = Color.White, fontSize = 14.sp)
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OffsetStepButton("-0.5秒") { onSet((offsetMs - 500L).coerceIn(-10000L, 10000L)) }
+                OffsetStepButton("-0.1秒") { onSet((offsetMs - 100L).coerceIn(-10000L, 10000L)) }
+                OffsetStepButton("归零") { onSet(0L) }
+                OffsetStepButton("+0.1秒") { onSet((offsetMs + 100L).coerceIn(-10000L, 10000L)) }
+                OffsetStepButton("+0.5秒") { onSet((offsetMs + 500L).coerceIn(-10000L, 10000L)) }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "正数=歌词晚点出/晚点亮；负数=歌词早点亮；换歌后依然保留，归零恢复",
+                color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.OffsetStepButton(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.weight(1f)
+            .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = Color.White, fontSize = 11.sp)
     }
 }

@@ -392,6 +392,7 @@ fun StarDustGalaxyStage(
                     energy = energy,
                     pal = pal,
                     layout = target.layout,
+                    effEnd = LyricStageMath.sweepEndMs(lines, idx),
                 )
             } else if (lines.isNotEmpty() && line != null) {
                 // 极端回退：画纯文字
@@ -462,6 +463,7 @@ private fun DrawScope.sdgDrawStarDust(
     energy: Float,
     pal: StagePalette,
     layout: TextLayoutResult,
+    effEnd: Long = line?.endMs ?: 0L,
 ) {
     val pts = target.pts
     val n = target.count
@@ -566,8 +568,11 @@ private fun DrawScope.sdgDrawStarDust(
         topLeft = Offset(textLeft, textTop),
     )
     // 已唱文字：整句文字按整句 progress clipRect 裁切（逐词扫白）
-    val sweep = if (line != null) LyricStageMath.sweepOverallProgress(line, posMs) else 1f
-    val clipW = boxW * sweep
+    // 373：用真实字形像素边界算裁切宽（不用「字数比例 × 整宽」）
+    val sweep = if (line != null) LyricStageMath.sweepOverallProgress(line, posMs, effEnd) else 1f
+    val fracX = if (line != null && lw > 0f)
+        (sweepPixelX(line, posMs, effEnd, layout, 0f) / lw).coerceIn(0f, 1f) else sweep
+    val clipW = boxW * fracX
     if (clipW > 0f) {
         clipRect(
             left = textLeft, top = textTop, right = textLeft + clipW, bottom = textTop + boxH

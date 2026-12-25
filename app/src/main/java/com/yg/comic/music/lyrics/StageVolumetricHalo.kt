@@ -381,6 +381,7 @@ fun VolumetricHaloStage(
                     energy = energy,
                     pal = pal,
                     trackTitle = trackTitle,
+                    effEnd = LyricStageMath.sweepEndMs(lines, idx),
                 )
             }
         }
@@ -424,6 +425,7 @@ private fun DrawScope.vhDrawLyrics(
     energy: Float,
     pal: StagePalette,
     trackTitle: String,
+    effEnd: Long = line.endMs,
 ) {
     val lw = layout.size.width.toFloat().coerceAtLeast(1f)
     val lh = layout.size.height.toFloat().coerceAtLeast(1f)
@@ -459,10 +461,13 @@ private fun DrawScope.vhDrawLyrics(
         topLeft = Offset(left, top),
         alpha = 0.78f * alphaBase,
     )
-    // 已唱：炽亮暖白金 — clipRect 按 sweepOverallProgress 裁切
-    val sweep = LyricStageMath.sweepOverallProgress(line, posMs).coerceIn(0f, 1f)
+    // 已唱：炽亮暖白金 — clipRect 按真实字形像素边界裁切（373：不再用「字数比例 * 整宽」）
+    val sweep = LyricStageMath.sweepOverallProgress(line, posMs, effEnd).coerceIn(0f, 1f)
     if (sweep > 0.001f) {
-        val clipW = (dw * sweep).coerceAtMost(dw)
+        // sweepPixelX 返回 leftX 起的绝对 x；这里 dw 是 fit+scale 后的显示尺寸，
+        // 而 layout 本身是按未缩放测量的 —— 所以取「相对布局左缘的像素 x / 布局宽」当比例，再乘到 dw。
+        val fracX = if (lw > 0f) (sweepPixelX(line, posMs, effEnd, layout, 0f) / lw).coerceIn(0f, 1f) else sweep
+        val clipW = (dw * fracX).coerceAtMost(dw)
         clipRect(left = left, top = top, right = left + clipW, bottom = top + dh) {
             // 多层外发光：低透明度大范围（画在字芯之前、向外偏移）
             drawText(
