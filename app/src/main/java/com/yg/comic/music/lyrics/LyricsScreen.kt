@@ -100,7 +100,7 @@ import kotlin.math.sin
 /**
  * 369 全屏歌词页。
  *
- *  - 顶部：返回 / 歌名-歌手 / 特效选择（17 种，可切换、持久化）/ 横屏切换
+ *  - 顶部：返回 / 歌名-歌手 / 特效选择（18 种，可切换、持久化）/ 横屏切换
  *  - 中部：逐词卡拉OK 歌词 + 特效（LyricEffect）
  *  - 底部：进度条（可拖动 seek）+ 上一首 / 播放暂停 / 下一首
  *  - 背景：封面 64×64 离线模糊 + 流光
@@ -300,8 +300,8 @@ fun LyricsScreen(
 }
 
 /**
- * 370/372 舞台调度：按 effect 把当前 doc 交给 17 个独立舞台之一。
- * 17 个舞台签名统一（lines/curIndex/posProvider/onSeek/cover/isWide/...）。
+ * 370/372/375 舞台调度：按 effect 把当前 doc 交给 18 个独立舞台之一。
+ * 18 个舞台签名统一（lines/curIndex/posProvider/onSeek/cover/isWide/...）。
  */
 @Composable
 private fun LyricsStageHost(
@@ -385,6 +385,10 @@ private fun LyricsStageHost(
                 playing, durationMs, trackTitle, trackArtist,
             )
             LyricEffect.PIXEL_JOURNEY -> PixelPortStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+            )
+            LyricEffect.LIUGUANG -> LiuguangPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
             )

@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 歌词特效纯数学单测（17 种特效共用的 progress / beatPhase / distanceWeight / enterProgress）。
+ * 歌词特效纯数学单测（18 种特效共用的 progress / beatPhase / distanceWeight / enterProgress）。
  */
 class LyricEffectMathTest {
 
@@ -79,12 +79,13 @@ class LyricEffectMathTest {
     }
 
     @Test
-    fun all_seventeen_effects_have_unique_keys_and_labels() {
-        assertEquals(17, LyricEffect.entries.size)
-        assertEquals(17, LyricEffect.entries.map { it.key }.toSet().size)
-        assertEquals(17, LyricEffect.entries.map { it.label }.toSet().size)
+    fun all_eighteen_effects_have_unique_keys_and_labels() {
+        assertEquals(18, LyricEffect.entries.size)
+        assertEquals(18, LyricEffect.entries.map { it.key }.toSet().size)
+        assertEquals(18, LyricEffect.entries.map { it.label }.toSet().size)
         assertEquals(LyricEffect.FROSTED_SCROLL, LyricEffect.byKey(null))
         assertEquals(LyricEffect.FROSTED_SCROLL, LyricEffect.byKey("nope"))
         assertEquals(LyricEffect.VINYL, LyricEffect.byKey("vinyl"))
+        assertEquals(LyricEffect.LIUGUANG, LyricEffect.byKey("liuguang"))
     }
 }
