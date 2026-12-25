@@ -1,8 +1,8 @@
 {
   "size": 41890230,
-  "version": "0.1.376",
-  "code": 376,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.376/YGComic-0.1.376-release.apk",
-  "sha256": "03742c4da7f2a154ad4347af08cec9e2ec35f9ee3171a56d049746e0cc9ad3c8",
-  "notes": "# YGComic 0.1.376\n\n- 右下角圆形音乐封面按钮：无音频（未加载当前曲目）时整个按钮不渲染、不占宽；暂停态仍保留显示；点击仅进入播放页。\n- 流光（LIUGUANG）直接移植：移除近似版 StageLiuguang，改为 WebView 加载 Mineradio 原版 JS/CSS/three.js（assets/liuguang/）并通过 JS Bridge 投递歌词/进度/调色板，保留原版逐词流光与星河粒子效果。\n- 单测 373 项全通过；签名与 0.1.373/0.1.374 一致。\n"
+  "version": "0.1.377",
+  "code": 377,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.377/YGComic-0.1.377-release.apk",
+  "sha256": "17a98bdc6fd8f8f854c8f1d09a177ddf09d5b9dad161c87ffdfa63eacfb5880e",
+  "notes": "# YGComic 0.1.377\n\n- 修复流光（LIUGUANG）WebView 隐患：WebGL 初始化失败或 contextlost 时只报 onError，不再误报 ready；原生侧显示可见降级提示并拒绝后续 ready。\n- 新增 LiuguangStagePolicy：暂停态停止 33ms 进度轮询，恢复播放再续，降低后台与暂停开销。\n- 单测 376 项全通过；签名与 0.1.373/0.1.374/0.1.376 一致。\n"
 }
