@@ -99,8 +99,9 @@ internal suspend fun importInternalSourcePacks(
 }
 
 /**
- * 插件卸载/失效时清理：删除全部「包管理源」（插件/内置 builtin 行），保留用户自有源。
- * 返回被删除的行数。用于 SourcePluginSync 检测到未安装/失效时让源从 App 内消失。
+ * 插件卸载/失效时清理：删除「插件包管理源」（插件/内置 builtin 行），
+ * 保留本体自有的社区精选/番茄/番茄听书/七猫以及用户自有源。
+ * 返回被删除的行数。用于 SourcePluginSync 检测到未安装/失效时让插件源从 App 内消失。
  */
 internal suspend fun purgePluginManagedSources(repo: BookRepository): Int {
     val ids = bundleManagedSourceIds(repo.bookSources.first())

@@ -88,6 +88,14 @@ fun originTypeOf(subscribeUrl: String): String = when {
  */
 val BUNDLE_SUBSCRIPTIONS: Set<String> = setOf("builtin://premium", "builtin://yiciyuan", "builtin://fanqie", "builtin://fanqieaudio", "builtin://qimao", "builtin://community", "mihon://builtin")
 
+/** 本体自有内置订阅（Provider 与源资产都在 App 内，不随源插件安装卸载增删）：社区精选、番茄、番茄听书、七猫。 */
+val HOST_OWNED_SUBSCRIPTIONS: Set<String> = setOf(
+    "builtin://community",
+    "builtin://fanqie",
+    "builtin://fanqieaudio",
+    "builtin://qimao",
+)
+
 fun isBundleManagedSubscription(subscribeUrl: String): Boolean = subscribeUrl in BUNDLE_SUBSCRIPTIONS
 
 /** 已安装的网络书源（存 legado 书源 JSON 原文） */

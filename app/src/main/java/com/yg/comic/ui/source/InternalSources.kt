@@ -29,6 +29,20 @@ internal fun internalSourcePacks(paths: Set<String>): Set<InternalSourcePack> =
 internal fun internalSourcePacks(store: SourceAssetStore): Set<InternalSourcePack> =
     internalSourcePacks(store.list().toSet())
 
+/**
+ * 由 App 自己实现 Provider、且只随本体 assets 分发的源包：社区精选、番茄小说、番茄听书、七猫小说。
+ * 这些包不依赖源插件 APK，装没装插件都必须从本体内置资产同步；插件卸载清理时也不能删掉。
+ */
+internal val HOST_OWNED_SOURCE_PACKS: Set<InternalSourcePack> = setOf(
+    InternalSourcePack.COMMUNITY,
+    InternalSourcePack.FANQIE,
+    InternalSourcePack.FANQIE_AUDIO,
+    InternalSourcePack.QIMAO,
+)
+
+internal fun hostOwnedSourcePacks(available: Set<InternalSourcePack>): Set<InternalSourcePack> =
+    available.filterTo(linkedSetOf()) { it in HOST_OWNED_SOURCE_PACKS }
+
 /** Process-local gesture counter. The gesture never triggers imports or network requests. */
 internal class InternalSourceTapGate {
     private var first = 0L
@@ -131,8 +145,12 @@ internal fun planInternalSync(
     return InternalSyncPlan(inserts, updates, deleteIds)
 }
 
-/** 收集所有「插件包管理源」的 id（插件卸载/失效时用于清理；本体内置的社区精选包 builtin://community 与用户自有源不在其列）。 */
+/**
+ * 收集所有「插件包管理源」的 id（插件卸载/失效时用于清理；本体自有的社区精选/番茄/番茄听书/七猫
+ * 与用户自有源不在其列）。
+ */
 internal fun bundleManagedSourceIds(existing: List<BookSourceEntity>): List<Long> =
     existing.filter {
-        isBundleManagedSubscription(it.subscribeUrl) && it.subscribeUrl != "builtin://community"
+        isBundleManagedSubscription(it.subscribeUrl) &&
+            it.subscribeUrl !in com.yg.comic.data.HOST_OWNED_SUBSCRIPTIONS
     }.map { it.id }

@@ -3,6 +3,7 @@ package com.yg.comic.plugin
 import android.content.Context
 import com.yg.comic.data.BookRepository
 import com.yg.comic.ui.source.ImportOutcome
+import com.yg.comic.ui.source.hostOwnedSourcePacks
 import com.yg.comic.ui.source.importInternalSourcePacks
 import com.yg.comic.ui.source.internalSourcePacks
 import com.yg.comic.ui.source.purgePluginManagedSources
@@ -48,14 +49,15 @@ internal object SourcePluginSync {
                 // 每次 Ready 都做一次增量对账：升级后旧分组/死源会在一次同步内被清理，且幂等不重复。
                 val packs = internalSourcePacks(store)
                 val pluginOutcome = if (packs.isEmpty()) null else importInternalSourcePacks(context, repo, store, packs)
-                // 社区精选在本体 assets 内，不随插件卸载清理；装了插件时也要从本体同步一次。
+                // 本体自有包（社区精选 / 番茄小说 / 番茄听书 / 七猫小说）的 Provider 在 App 内，
+                // 资产也只在本体 assets 里；源插件 APK 不含这些源包，装了插件也必须从本体同步一次，
+                // 否则首页番茄推荐能显示（直连 Provider），搜索页却因为没有启用的番茄源搜不到。
                 val builtin = SourcePluginManager.builtinAssetStore()
-                val community = internalSourcePacks(builtin)
-                    .filterTo(mutableSetOf()) { it == com.yg.comic.ui.source.InternalSourcePack.COMMUNITY }
-                val communityOutcome = if (community.isEmpty()) null else importInternalSourcePacks(context, repo, builtin, community)
-                val outcome = mergeOutcomes(pluginOutcome, communityOutcome)
+                val hostPacks = hostOwnedSourcePacks(internalSourcePacks(builtin))
+                val hostOutcome = if (hostPacks.isEmpty()) null else importInternalSourcePacks(context, repo, builtin, hostPacks)
+                val outcome = mergeOutcomes(pluginOutcome, hostOutcome)
                 if (needImport) SourcePluginManager.markImported(info.versionCode)
-                SyncResult(true, needImport || communityOutcome != null, outcome)
+                SyncResult(true, needImport || hostOutcome != null, outcome)
             }
         }
     }
@@ -67,7 +69,7 @@ internal object SourcePluginSync {
      */
     private suspend fun reconcileWithoutPlugin(context: Context, repo: BookRepository): SyncResult {
         SourcePluginManager.clearImported()
-        // 先清插件专属包管理的源（builtin://community 不在清理范围，保留本体内置社区精选）。
+        // 先清插件专属包管理的源（本体自有包与用户自有源不在清理范围）。
         val deleted = purgePluginManagedSources(repo)
         val builtin = SourcePluginManager.builtinAssetStore()
         val packs = internalSourcePacks(builtin)

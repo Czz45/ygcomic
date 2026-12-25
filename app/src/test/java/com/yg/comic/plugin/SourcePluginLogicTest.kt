@@ -1,6 +1,7 @@
 package com.yg.comic.plugin
 
 import com.yg.comic.ui.source.InternalSourcePack
+import com.yg.comic.ui.source.hostOwnedSourcePacks
 import com.yg.comic.ui.source.internalSourcePacks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,5 +46,35 @@ class SourcePluginLogicTest {
 
         // 公开无资产包：任何包都检测不到
         assertTrue(internalSourcePacks(emptySet()).isEmpty())
+    }
+
+    @Test
+    fun host_owned_packs_include_fanqie_audio_qimao_community() {
+        val hostPacks = hostOwnedSourcePacks(
+            setOf(
+                InternalSourcePack.PREMIUM,
+                InternalSourcePack.FANQIE,
+                InternalSourcePack.FANQIE_AUDIO,
+                InternalSourcePack.QIMAO,
+                InternalSourcePack.COMMUNITY,
+            )
+        )
+        // 插件只带 premium/yiciyuan/mihon；番茄、番茄听书、七猫、社区精选必须由本体始终同步
+        assertEquals(
+            setOf(
+                InternalSourcePack.FANQIE,
+                InternalSourcePack.FANQIE_AUDIO,
+                InternalSourcePack.QIMAO,
+                InternalSourcePack.COMMUNITY,
+            ),
+            hostPacks,
+        )
+    }
+
+    @Test
+    fun fanqie_audio_qimao_detected_from_host_assets() {
+        assertEquals(setOf(InternalSourcePack.FANQIE), internalSourcePacks(setOf("fanqie_sources.json")))
+        assertEquals(setOf(InternalSourcePack.FANQIE_AUDIO), internalSourcePacks(setOf("fanqie_audio_sources.json")))
+        assertEquals(setOf(InternalSourcePack.QIMAO), internalSourcePacks(setOf("qimao_sources.json")))
     }
 }
