@@ -6,19 +6,33 @@
   var host = window.__liuguangHost;
   var canvas = document.getElementById('gl-canvas');
   var renderer = null;
+  var webglError = null;
   try {
+    if (!canvas) throw new Error('missing #gl-canvas');
+    if (typeof THREE === 'undefined' || !THREE.WebGLRenderer) throw new Error('three.js not loaded');
     renderer = new THREE.WebGLRenderer({
       canvas: canvas, alpha: true, antialias: false, powerPreference: 'high-performance'
     });
+    var gl = renderer.getContext && renderer.getContext();
+    if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+      throw new Error('WebGL context unavailable');
+    }
     var dpr = Math.min(globalThis.devicePixelRatio || 1, 1.35);
     renderer.setPixelRatio(dpr);
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     host.uniforms.uPixel.value = dpr;
     createLyricsParticles();
   } catch (err) {
-    if (window.LiuguangNative && window.LiuguangNative.onError) {
-      window.LiuguangNative.onError('webgl: ' + String(err && err.message || err));
-    }
+    renderer = null;
+    webglError = 'webgl: ' + String(err && err.message || err);
+    reportError(webglError);
+  }
+  if (canvas) {
+    canvas.addEventListener('webglcontextlost', function (e) {
+      e.preventDefault();
+      renderer = null;
+      reportError('webgl: context lost');
+    });
   }
 
   window.addEventListener('resize', function () {
@@ -33,6 +47,7 @@
 
   var last = performance.now();
   function loop(now) {
+    if (!renderer) return;
     requestAnimationFrame(loop);
     var dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
@@ -54,7 +69,7 @@
     if (typeof updateLyricStarRiver === 'function') updateLyricStarRiver(dt);
     if (renderer) renderer.render(host.scene, host.camera);
   }
-  requestAnimationFrame(loop);
+  if (renderer) requestAnimationFrame(loop);
 
   function parse(json) {
     return typeof json === 'string' ? JSON.parse(json) : json;
@@ -83,7 +98,7 @@
         lineCount: window.lyricsLines.length,
         position: host.state.positionSec,
         token: window.trackSwitchToken,
-        error: window.__foliaLastError || '',
+        error: webglError || window.__foliaLastError || '',
         hasStarRiver: !!host.stageLyrics.starRiver,
         words: typeof window.__mineradioFoliaWords === 'function' ? window.__mineradioFoliaWords() : []
       };
@@ -94,5 +109,8 @@
     if (window.LiuguangNative && window.LiuguangNative.onError) window.LiuguangNative.onError(msg);
   }
 
-  if (window.LiuguangNative && window.LiuguangNative.onReady) window.LiuguangNative.onReady();
+  // WebGL 初始化失败时绝不报 ready，让原生侧显示可见降级提示而非空白舞台
+  if (!webglError && renderer && window.LiuguangNative && window.LiuguangNative.onReady) {
+    window.LiuguangNative.onReady();
+  }
 })();
