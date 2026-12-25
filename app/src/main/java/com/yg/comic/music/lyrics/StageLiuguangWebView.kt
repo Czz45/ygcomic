@@ -22,17 +22,26 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
-import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -108,9 +117,12 @@ private class LiuguangNativeBridge(
     fun onError(message: String) = onError.invoke(message)
 }
 
-private class LiuguangWebViewController {
+private class LiuguangWebViewController(
+    private val onReadyState: (Boolean) -> Unit,
+    private val onErrorState: (String) -> Unit,
+) {
     private var webView: WebView? = null
-    private var ready = false
+    private val policy = LiuguangStagePolicy(onRuntimeError = onErrorState)
     private val pending = ArrayList<String>()
     /** ready 前也必须保留的最新歌词/调色板/播放状态，避免被 30Hz 进度队列挤掉导致空白。 */
     private val sticky = LinkedHashMap<String, String>()
@@ -140,7 +152,7 @@ private class LiuguangWebViewController {
             addJavascriptInterface(
                 LiuguangNativeBridge(
                     onReady = { markReady() },
-                    onError = { Log.w(LIUGUANG_TAG, it) },
+                    onError = { markError(it) },
                 ),
                 "LiuguangNative",
             )
@@ -151,7 +163,12 @@ private class LiuguangWebViewController {
 
     @Synchronized
     private fun markReady() {
-        ready = true
+        if (policy.failed) {
+            Log.w(LIUGUANG_TAG, "onReady ignored after WebGL failure")
+            return
+        }
+        policy.markReady()
+        onReadyState(true)
         val queued = ArrayList(pending)
         val stickyScripts = ArrayList(sticky.values)
         pending.clear()
@@ -162,9 +179,19 @@ private class LiuguangWebViewController {
     }
 
     @Synchronized
+    private fun markError(message: String) {
+        Log.w(LIUGUANG_TAG, message)
+        policy.markError(message)
+        pending.clear()
+        sticky.clear()
+        onReadyState(false)
+    }
+
+    @Synchronized
     private fun eval(script: String, stickyKey: String? = null) {
+        if (policy.failed) return
         if (stickyKey != null) sticky[stickyKey] = script
-        if (!ready) {
+        if (!policy.ready) {
             // 进度 30Hz 更新，ready 前无需排队；歌词/调色板/播放状态由 sticky 保证重放
             if (stickyKey == null) {
                 if (pending.size > 8) pending.removeAt(0)
@@ -176,6 +203,7 @@ private class LiuguangWebViewController {
     }
 
     private fun evalNow(script: String) {
+        if (policy.failed) return
         webView?.evaluateJavascript(script, null)
     }
 
@@ -183,15 +211,23 @@ private class LiuguangWebViewController {
         eval("LiuguangBridge.setLyrics(${LiuguangBridgePayload.quote(json)})", "lyrics")
 
     fun setPosition(positionMs: Long) = eval("LiuguangBridge.setPosition(${positionMs / 1000.0})")
-    fun setPlaying(playing: Boolean) = eval("LiuguangBridge.setPlaying($playing)", "playing")
+
+    fun setPlaying(playing: Boolean) {
+        policy.setPlaying(playing)
+        eval("LiuguangBridge.setPlaying($playing)", "playing")
+    }
+
     fun setPalette(json: String) =
         eval("LiuguangBridge.setPalette(${LiuguangBridgePayload.quote(json)})", "palette")
+
+    suspend fun runPositionLoop(onPosition: () -> Unit) = policy.runPositionLoop(onPosition)
 
     fun dispose() {
         webView?.stopLoading()
         webView?.destroy()
         webView = null
-        ready = false
+        policy.stop()
+        onReadyState(false)
         pending.clear()
         sticky.clear()
     }
@@ -217,20 +253,27 @@ fun LiuguangPortStage(
     trackArtist: String = "",
 ) {
     val idx = curIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-    val controller = remember { LiuguangWebViewController() }
+    val readyState = remember { mutableStateOf(false) }
+    val errorState = remember { mutableStateOf<String?>(null) }
+    val controller = remember {
+        LiuguangWebViewController(
+            onReadyState = { readyState.value = it },
+            onErrorState = { errorState.value = it },
+        )
+    }
     val trackKey = remember(lines, durationMs, trackTitle) {
         "${durationMs}|${trackTitle}|${lines.size}|${lines.firstOrNull()?.text.orEmpty()}"
     }
     val lyricsJson = remember(lines) { LiuguangBridgePayload.lyricsJson(lines) }
     val paletteJson = remember(cover.palette) { LiuguangBridgePayload.paletteJson(cover.palette) }
+    val error = errorState.value
 
-    LaunchedEffect(controller) {
-        while (true) {
-            controller.setPosition(posProvider())
-            delay(33L)
-        }
+    // 暂停态仅同步一次位置后立即停掉 33ms 帧推送循环；恢复播放 / WebGL ready 后续推。
+    LaunchedEffect(controller, playing, readyState.value, error) {
+        controller.setPlaying(playing)
+        controller.setPosition(posProvider())
+        controller.runPositionLoop { controller.setPosition(posProvider()) }
     }
-    LaunchedEffect(controller, playing) { controller.setPlaying(playing) }
     LaunchedEffect(controller, trackKey, lyricsJson) { controller.setLyrics(lyricsJson) }
     LaunchedEffect(controller, paletteJson) { controller.setPalette(paletteJson) }
 
@@ -242,5 +285,37 @@ fun LiuguangPortStage(
             modifier = Modifier.fillMaxSize(),
             onRelease = { controller.dispose() },
         )
+        if (error != null) {
+            Column(
+                modifier = Modifier.fillMaxSize()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    "流光舞台暂不可用",
+                    style = MiuixTheme.textStyles.title4,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                lines.getOrNull(idx)?.text?.let { lineText ->
+                    Text(
+                        lineText,
+                        style = MiuixTheme.textStyles.body1,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 16.dp),
+                    )
+                }
+                Text(
+                    "WebGL 初始化失败，已切换简化歌词显示",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        }
     }
 }
