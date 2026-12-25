@@ -1,8 +1,8 @@
 {
   "size": 38928083,
-  "version": "0.1.372",
-  "code": 372,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.372/YGComic-0.1.372-release.apk",
-  "sha256": "2df5c0d4aaad59ed29cb452d7476430c17ccf0fbb34b87204534dff4910f9edc",
-  "notes": "0.1.372 测试版：新增 6 套 GPU 舞台歌词特效（星尘银河/丁达尔圣光/流麻闪粉/月落星阶/失真频道/霓虹分形），歌词页共 17 种特效可选。"
+  "version": "0.1.373",
+  "code": 373,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.373/YGComic-0.1.373-release.apk",
+  "sha256": "1be6678541f636ab7ae06ab6e8eeb6f955c0d3f0d0b8a8da21fd1ec159690209",
+  "notes": "0.1.373 测试版：歌词对齐修复——扫光按真实字宽定位、普通 LRC 扫光时长收敛、时钟防回跳、新增歌词校时（±10 秒持久化）、本地歌词匹配收紧。\n"
 }
