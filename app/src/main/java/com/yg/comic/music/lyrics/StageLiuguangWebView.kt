@@ -286,35 +286,45 @@ fun LiuguangPortStage(
             onRelease = { controller.dispose() },
         )
         if (error != null) {
-            Column(
+            Box(
                 modifier = Modifier.fillMaxSize()
-                    .background(MiuixTheme.colorScheme.surface)
-                    .padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .background(MiuixTheme.colorScheme.surface),
             ) {
-                Text(
-                    "流光舞台暂不可用",
-                    style = MiuixTheme.textStyles.title4,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
+                // 378：WebGL 失败/上下文丢失时不能只剩纯文字，补一层原生星河粒子（暂停即停帧）。
+                LiuguangFallbackStarfield(
+                    palette = cover.palette,
+                    playing = playing,
+                    modifier = Modifier.fillMaxSize(),
                 )
-                lines.getOrNull(idx)?.text?.let { lineText ->
+                Column(
+                    modifier = Modifier.fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Text(
-                        lineText,
-                        style = MiuixTheme.textStyles.body1,
+                        "流光舞台暂不可用",
+                        style = MiuixTheme.textStyles.title4,
                         color = MiuixTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 16.dp),
+                    )
+                    lines.getOrNull(idx)?.text?.let { lineText ->
+                        Text(
+                            lineText,
+                            style = MiuixTheme.textStyles.body1,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 16.dp),
+                        )
+                    }
+                    Text(
+                        "WebGL 初始化失败，已切换简化歌词显示",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 12.dp),
                     )
                 }
-                Text(
-                    "WebGL 初始化失败，已切换简化歌词显示",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
             }
         }
     }
