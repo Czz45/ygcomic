@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+    <title>Folia Stage</title>
+    <style>html,body,#root{background:#09090b;width:100%;height:100%;margin:0;overflow:hidden}*{-webkit-tap-highlight-color:transparent}</style>
+    <script>
+      // 脚本尚未加载/模块解析失败时也要把错误报给原生侧，避免舞台一直停在加载态。
+      window.addEventListener('error', function (e) {
+        try {
+          if (window.LiuguangNative && typeof window.LiuguangNative.onError === 'function') {
+            window.LiuguangNative.onError('script: ' + String((e && (e.message || e.error)) || 'load error'));
+          }
+        } catch (_) {}
+      }, true);
+    </script>
+    <script type="module" crossorigin src="./assets/folia.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/style.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

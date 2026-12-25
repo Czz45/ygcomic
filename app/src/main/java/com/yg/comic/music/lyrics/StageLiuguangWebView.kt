@@ -10,6 +10,12 @@
 // 376 · 流光 (LIUGUANG) 直接移植版
 // 本文件只做 WebView 承载 + JS Bridge 数据投递（歌词/进度/封面调色板），
 // 视觉、镜头、逐词发光、星河粒子全部由原版 JS/CSS 原样执行。
+//
+// 383 · Folia 前排四主题（浮名/心象/群唱/云阶）改为直接加载 Folia 上游 React/Canvas 核心组件：
+//   app/src/main/assets/folia/index.html + assets/{folia.js,style.css,avatar*.png,emo*.png}
+// 由 folia-port 独立 Vite 工程构建（src/components/visualizer/{fume,cadenza,cappella,partita} 原版源码），
+// 桥协议不变，classic 仍走原 assets/liuguang 页面。
+// Upstream: https://github.com/chthollyphile/folia-major (v0.8.4, AGPL-3.0)
 
 package com.yg.comic.music.lyrics
 
@@ -46,9 +52,10 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val LIUGUANG_BASE_URL = "https://appassets.androidplatform.net/assets/liuguang/index.html"
+private const val FOLIA_BASE_URL = "https://appassets.androidplatform.net/assets/folia/index.html"
 private const val LIUGUANG_TAG = "LiuguangStage"
 
-/** 把 YGComic 的 LyricLine/LyricWord 映射成原版 16-folia-classic-lyrics.js 的行数据结构（秒为单位）。 */
+/** 把 YGComic 的 LyricLine/LyricWord 映射成原版 16-folia-classic-lyrics.js 与 Folia React 适配层的行数据结构（秒为单位）。 */
 object LiuguangBridgePayload {
     fun lyricsJson(lines: List<LyricLine>): String = buildString {
         append('[')
@@ -124,7 +131,7 @@ private class LiuguangWebViewController(
 ) {
     private var webView: WebView? = null
     private val lyricStyle = style.takeIf { it == "fume" || it == "cadenza" || it == "cappella" || it == "partita" } ?: "classic"
-    private val stageUrl = if (lyricStyle == "classic") LIUGUANG_BASE_URL else "$LIUGUANG_BASE_URL?style=$lyricStyle"
+    private val stageUrl = if (lyricStyle == "classic") LIUGUANG_BASE_URL else "$FOLIA_BASE_URL?style=$lyricStyle"
     private val policy = LiuguangStagePolicy(onRuntimeError = onErrorState)
     private val pending = ArrayList<String>()
     /** ready 前也必须保留的最新歌词/调色板/播放状态，避免被 30Hz 进度队列挤掉导致空白。 */

@@ -42,3 +42,17 @@ AGPL-3.0 全文见 Mineradio-paused 仓库 `docs/licenses/AGPL-3.0.txt`。
   - 换句时把上一句字形坐标写入 `position`（起点），新句字形采样写入 `aTo` 终点；顶点着色器按 `aSeed` 错开延迟，沿 `smoothstep` 插值并叠加只存在于飞行中段（`sin(πt)`）的旋涡与 `aBurst` 径向甩出，最终 `t=1` 精确落回新句字形，形成连续的「字 → 打散 → 重组 → 再打散 → 再重组」。
   - 字形采样改为按字形像素面积计算等距网格（而不是随机抽像素），每行最多 4 字、最多 4 行的自动折行，128px Canvas 600 字重逐字采样；粒子像素尺度使用 `dpr * 0.84`（`host.uniforms.uPixel` 的 dpr×2.1 是星河专用，直接复用会糊成光团）；粒子颜色新旧进度按 `uMorph` 在旧句已唱进度与新句逐词进度间融合，换行不丢高亮。
   - 非 `classic` 样式时 18 号脚本自动隐藏该粒子池，由 `19-folia-themes.js` 接管舞台；Folia 原版「流光」仍是 DOM 文字（16 号脚本），本粒子组字为 YGComic 自有增强，不属于 Folia 原版视觉。
+
+## 0.1.383 · Folia 前排四主题 React/Canvas 原版核心直搬
+
+- **来源**：`chthollyphile/folia-major` v0.8.4 公开源码（`src/components/visualizer/{fume,cadenza,cappella,partita}` 及所依赖的 `VisualizerSubtitleOverlay`、`runtime`、`glowWord*`、`cjkSemanticLayout`、`utils/lyrics` 等），AGPL-3.0；本次**直接复制上游组件源码与内置头像/表情包资源**，替换 0.1.381 中独立重写的简化版 `19-folia-themes.js`（旧文件保留仅供未走 Folia 页面的兼容路径，四个 Folia 主题不再加载）。
+- **构建方式**：独立工程 `C:\Users\Administrator\.dsh\im\folia-port`（Vite 8 + React 19 + Tailwind v4），将四个主题组件依赖的 2984 个模块打包为单文件 `app/src/main/assets/folia/assets/folia.js`（约 3.28 MB）与 `style.css`（约 247 KB），并原样拷贝 `avatar2-17.png`、`happy/love/normal/sleepy/vibe*.png` 内置资源；页面入口 `app/src/main/assets/folia/index.html`。
+- **宿主适配范围（不改变四主题核心算法/排版/动画）**：
+  - `src/components/visualizer/VisualizerShell.tsx`：仅保留原版全屏容器、字体栈与字重；去掉了 Folia 桌面播放器的背景层、返回按钮 chrome 与 Folium mod 舞台层。
+  - `src/hooks/usePlayerBottomBarBottomPx.ts`：字幕底距改为竖屏 76px、横屏 24px（不接 Folia 底部播放栏 store）。
+  - `src/components/visualizer/renderQuality/lyricRenderQualityPin.ts`：固定 Folia 默认渲染档位（scale 1、antialias auto）。
+  - `src/components/visualizer/fume/fumeCamera.ts`：仅对 `<640px` 竖屏把活动行镜头目标高度从 64px 降到短边 9.5%（约 34–56px），避免 Folia 桌面版 64px 行高在手机竖屏把整句裁出屏幕；横屏/桌面公式不变。
+  - `react-i18next` 使用最小本地桩（四主题只用到 `useTranslation().t`）；`localMetadataWorkerClient.ts` 置空（本地音乐库 worker 与歌词舞台无关）；`virtual:folia-locale-*` 用构建插件返回空对象；`@folia/folium-source-kit` 直接拷贝原包。
+  - 歌词数据适配（`port/main.tsx`）：严格按 Folia `parserCore` 规则把 Kotlin 传来的 `t/duration/text/translation/words` 转成 Folia `Line/Word`；纯行 LRC 用原版 `estimateLrcLineEndTime` + `buildTimedWords`，逐词歌词以最后一个词结束为行尾；当前行用与原版 `findLatestActiveLineIndex` 相同的严格 `startTime <= t <= endTime` 判定，间奏不拖句；进度通过 Framer Motion `MotionValue` 驱动，桥接对象 `LiuguangBridge` 保持 `setLyrics/setPosition/setPlaying/setPalette/setTrackInfo/debugState` 不变。
+- **原生接入**：`StageLiuguangWebView.kt` 的 `fume/cadenza/cappella/partita` 四种 style 加载 `assets/folia/index.html?style=...`，`classic` 仍加载原 `assets/liuguang/index.html`；`LiuguangPortStage`、特效枚举与桥数据 JSON 均未改。
+- **缺失的外壳项（如实说明）**：Folia 桌面的全局背景层（`latent/monet/common` 等背景注册表，含 WebGL/paper shaders）、歌词视频层、桌面返回按钮与设置面板属于宿主外壳，本次未搬；页面用封面调色板生成暗色径向渐变底（与原版 `theme.backgroundColor` 同基调）。Cappella 默认使用 Folia 内置头像（未传 `coverUrl`）；音频能量由 WebView 侧温和呼吸脉冲模拟（旧舞台未向 WebView 传 FFT 数据）。
