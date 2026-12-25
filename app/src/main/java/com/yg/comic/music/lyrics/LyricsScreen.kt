@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,9 +66,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -107,7 +106,19 @@ import kotlin.math.sin
  *  - 歌词源：LyricRepository 回退链（local → AMLL → 网易 → 酷狗）
  *
  * 歌词首行前 800ms 不显示（避免空白期闪烁），用 indexAt + leadIn 裁剪。
+ *
+ * 374：加载结果绑定 trackUri，切歌瞬间旧歌词立即失效，杜绝 CRT 等舞台串歌。
  */
+internal data class LoadedLyrics(
+    val trackUri: String,
+    val doc: LyricDocument?,
+    val tried: List<String>,
+)
+
+/** 纯函数便于单测：only 当前曲目匹配时才返回该曲目的歌词结果。 */
+internal fun trackKeyedLoaded(loaded: LoadedLyrics?, currentUri: String?): LoadedLyrics? =
+    loaded?.takeIf { currentUri != null && it.trackUri == currentUri }
+
 @Composable
 fun LyricsScreen(
     store: SettingsStore,
@@ -120,15 +131,22 @@ fun LyricsScreen(
     val scope = rememberCoroutineScope()
 
     val repo = remember { LyricRepository(context.applicationContext) }
-    var doc by remember { mutableStateOf<LyricDocument?>(null) }
+    // 374：歌词结果按 trackUri 绑定，切歌后旧 doc 绝不在新歌的舞台里残留一帧（CRT 串歌根因）。
+    var loadedLyrics by remember { mutableStateOf<LoadedLyrics?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var tried by remember { mutableStateOf<List<String>>(emptyList()) }
     var attempt by remember { mutableIntStateOf(0) }
-    var cover by remember { mutableStateOf<ImageBitmap?>(null) }
+    val currentLoaded = remember(loadedLyrics, track?.trackUri) {
+        trackKeyedLoaded(loadedLyrics, track?.trackUri)
+    }
+    val doc = currentLoaded?.doc
+    val tried = currentLoaded?.tried ?: emptyList()
 
     val effectKey by store.lyricEffect.collectAsStateWithLifecycle(initialValue = "classic")
     val effect = LyricEffect.byKey(effectKey)
     var showEffectPanel by remember { mutableStateOf(false) }
+    // 374：糖果飞行专属设置，与舞台共享同一 Store，改动实时生效并持久化。
+    val candyPrefsStore = remember(context.applicationContext) { CandyPrefsStore(context.applicationContext) }
+    var showCandySettings by remember { mutableStateOf(false) }
 
     // 373：歌词整体校时偏移（正数=歌词晚点出，负数=提前），持久化。
     val lyricOffset by store.lyricOffsetMs.collectAsStateWithLifecycle(initialValue = 0L)
@@ -145,13 +163,10 @@ fun LyricsScreen(
     LaunchedEffect(track?.trackUri, attempt) {
         val t = track ?: return@LaunchedEffect
         loading = true
-        doc = null
-        tried = emptyList()
+        loadedLyrics = null
         val r = repo.load(t.title, t.artist, t.durationMs, t.trackUri, t.folderUri)
-        doc = r.doc
-        tried = r.tried
+        loadedLyrics = LoadedLyrics(t.trackUri, r.doc, r.tried)
         loading = false
-        cover = repo.loadCoverThumb(t.trackUri)?.asImageBitmap()
     }
 
     val activity = context as? Activity
@@ -202,6 +217,7 @@ fun LyricsScreen(
                     trackTitle = track?.title.orEmpty(),
                     trackArtist = track?.artist.orEmpty(),
                     modifier = Modifier.fillMaxSize(),
+                    candyPrefsStore = candyPrefsStore,
                 )
             }
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CenterMessage("载入歌词…") }
@@ -211,7 +227,7 @@ fun LyricsScreen(
 
         // 点屏幕空白处：HUD 可见 → 立即隐藏；HUD 隐藏 → 呼出。
         // 用 Initial pass 只「观察」不消费 → 不抢舞台的歌词 seek、也不抢 HUD 按钮的 clickable。
-        if (!showEffectPanel && !showOffsetPanel) {
+        if (!showEffectPanel && !showOffsetPanel && !showCandySettings) {
             Box(
                 Modifier.fillMaxSize().pointerInput(Unit) {
                     awaitEachGesture {
@@ -269,6 +285,11 @@ fun LyricsScreen(
                     onToggle = { hudTick += 1; controller.toggle(context) },
                     onNext = { hudTick += 1; controller.next(context) },
                     onSeek = { hudTick += 1; controller.seekTo(it) },
+                    onOpenQuickSettings = {
+                        hudTick += 1
+                        if (effect == LyricEffect.CANDY) showCandySettings = true
+                        else showEffectPanel = true
+                    },
                 )
             }
         }
@@ -281,7 +302,18 @@ fun LyricsScreen(
                     showEffectPanel = false
                     hudTick += 1
                 },
+                onOpenCandySettings = if (effect == LyricEffect.CANDY) {
+                    { showEffectPanel = false; showCandySettings = true; hudTick += 1 }
+                } else null,
                 onDismiss = { showEffectPanel = false; hudTick += 1 },
+            )
+        }
+
+        // 374：糖果飞行便捷设置（所有特效下均可从底部“便捷设置”打开）
+        if (showCandySettings) {
+            CandySettingsPanel(
+                store = candyPrefsStore,
+                onDismiss = { showCandySettings = false; hudTick += 1 },
             )
         }
 
@@ -317,6 +349,7 @@ private fun LyricsStageHost(
     trackTitle: String,
     trackArtist: String,
     modifier: Modifier = Modifier,
+    candyPrefsStore: CandyPrefsStore,
 ) {
     Box(modifier.fillMaxSize()) {
         when (effect) {
@@ -383,6 +416,7 @@ private fun LyricsStageHost(
             LyricEffect.CANDY -> CandyStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
+                prefsStore = candyPrefsStore,
             )
             LyricEffect.PIXEL_JOURNEY -> PixelPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
@@ -477,6 +511,7 @@ private fun LyricsBottomBar(
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
+    onOpenQuickSettings: () -> Unit,
 ) {
     val dur = state.durationMs.coerceAtLeast(1L)
     val frac = (posMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
@@ -516,25 +551,30 @@ private fun LyricsBottomBar(
             Text(fmtLyricTime(state.durationMs), color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp)
         }
         Spacer(Modifier.height(6.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(48.dp).clickable(onClick = onPrev), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.SkipPrevious, "上一首", tint = Color.White, modifier = Modifier.size(28.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).clickable(onClick = onPrev), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.SkipPrevious, "上一首", tint = Color.White, modifier = Modifier.size(28.dp))
+                }
+                Spacer(Modifier.width(24.dp))
+                Box(Modifier.size(56.dp).clickable(onClick = onToggle), contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (state.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (state.playing) "暂停" else "播放",
+                        tint = Color.White, modifier = Modifier.size(40.dp),
+                    )
+                }
+                Spacer(Modifier.width(24.dp))
+                Box(Modifier.size(48.dp).clickable(onClick = onNext), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.SkipNext, "下一首", tint = Color.White, modifier = Modifier.size(28.dp))
+                }
             }
-            Spacer(Modifier.width(24.dp))
-            Box(Modifier.size(56.dp).clickable(onClick = onToggle), contentAlignment = Alignment.Center) {
-                Icon(
-                    if (state.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    if (state.playing) "暂停" else "播放",
-                    tint = Color.White, modifier = Modifier.size(40.dp),
-                )
-            }
-            Spacer(Modifier.width(24.dp))
-            Box(Modifier.size(48.dp).clickable(onClick = onNext), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.SkipNext, "下一首", tint = Color.White, modifier = Modifier.size(28.dp))
+            // 374：便捷设置按钮（对齐 B站「播放条下方最右侧便捷设置」）
+            Box(
+                Modifier.align(Alignment.CenterEnd).size(44.dp).clickable(onClick = onOpenQuickSettings),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Tune, "便捷设置", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -551,6 +591,7 @@ private fun fmtLyricTime(ms: Long): String {
 private fun LyricEffectPanel(
     current: LyricEffect,
     onPick: (LyricEffect) -> Unit,
+    onOpenCandySettings: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     Box(
@@ -567,6 +608,15 @@ private fun LyricEffectPanel(
                 .padding(14.dp),
         ) {
             Text("歌词特效（${LyricEffect.entries.size} 种）", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (onOpenCandySettings != null) {
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier.fillMaxWidth().background(Color(0xFF62D6A8).copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenCandySettings).padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text("糖果飞行 · 专属设置 ›", color = Color(0xFF9BF2CC), fontSize = 13.sp)
+                }
+            }
             Spacer(Modifier.height(10.dp))
             Column(
                 Modifier

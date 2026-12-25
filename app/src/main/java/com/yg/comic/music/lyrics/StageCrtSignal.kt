@@ -532,14 +532,13 @@ fun CrtSignalStage(
                 val sinceBegin = (posMs - curLine.beginMs).coerceAtLeast(0L).toFloat()
                 val g = (1f - (sinceBegin / 350f).coerceIn(0f, 1f)).let { it * it }
 
-                // 未唱部分：亮绿 58%（可读，不再叠双影）
+                // 374：主屏字形全程「每个像素区域只画一份」——未唱绿、已唱亮白绿，
+                // 去掉旧版 Stroke + 绿底 + 亮芯的三层叠字，消除切歌/扫光时的重影观感。
                 drawText(lay, color = phosphor.copy(alpha = 0.58f), topLeft = Offset(tx, ty))
-
-                // 已唱部分：clip 到 sweep 区间，极薄外发光 + 纯色填充 + 亮芯（全部 FILL，无偏移）
-                clipRect(tx - 6f, ty - 8f, tx + sweepX, ty + lh + 8f) {
-                    drawText(lay, color = phosphor.copy(alpha = 0.30f), topLeft = Offset(tx, ty), drawStyle = Stroke(width = lh * 0.035f))
-                    drawText(lay, color = Color(0xFF55FF99), topLeft = Offset(tx, ty))
-                    drawText(lay, color = Color(0xFFF2FFF6), topLeft = Offset(tx, ty))
+                if (sweepX > 0.5f) {
+                    clipRect(tx - 6f, ty - 8f, tx + sweepX, ty + lh + 8f) {
+                        drawText(lay, color = Color(0xFFE8FFF0), topLeft = Offset(tx, ty))
+                    }
                 }
 
                 // 短暂 glitch 重影（只在换句后 350ms 的 g>0.05 窗口）：RGB 分离偏移

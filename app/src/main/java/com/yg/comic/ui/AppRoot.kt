@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import com.yg.comic.ui.shelf.ShelfFilterOverlay
 import com.yg.comic.ui.shelf.rememberShelfFilterMenu
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
@@ -45,6 +46,7 @@ import com.yg.comic.ui.settings.SettingsScreen
 import com.yg.comic.ui.settings.TtsSettingsScreen
 import com.yg.comic.ui.reader.ReaderScreen
 import com.yg.comic.ui.imports.ImportScreen
+import com.yg.comic.music.MusicController
 import com.yg.comic.music.MusicShelfScreen
 import com.yg.comic.ui.placeholder.PlaceholderScreen
 import com.yg.comic.ui.detail.BookDetailScreen
@@ -88,6 +90,8 @@ private fun readerPopExit() = fadeOut(tween(NAV_MS))
 fun AppRoot(store: SettingsStore) {
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.yg.comic.YGComicApp
     val repo = remember { app.repo }
+    val musicController = remember { MusicController.get(app) }
+    val musicState by musicController.state.collectAsStateWithLifecycle()
     // 首次启动灌入内置默认屏蔽池（库空才灌，不覆盖用户自定义）
     LaunchedEffect(Unit) {
         repo.ensureDefaultReplaceRules()
@@ -372,6 +376,24 @@ fun AppRoot(store: SettingsStore) {
                                 launchSingleTop = true
                             }
                         }
+                    },
+                    endSlotWidth = FLOATING_MUSIC_BUTTON_DP.dp,
+                    endSlot = {
+                        FloatingMusicCoverButton(
+                            trackUri = musicState.current?.trackUri,
+                            playing = musicState.playing,
+                            onClick = {
+                                if (!showTabs || shelfFilter.show) return@FloatingMusicCoverButton
+                                if (musicState.hasTrack) {
+                                    navController.navigate("lyrics") { launchSingleTop = true }
+                                } else {
+                                    navController.navigate(Tab.Music.route) {
+                                        popUpTo(Tab.Home.route) { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                        )
                     },
                 )
             }
