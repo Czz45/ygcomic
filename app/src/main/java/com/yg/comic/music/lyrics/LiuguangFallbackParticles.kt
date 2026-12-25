@@ -110,7 +110,7 @@ internal fun LiuguangFallbackStarfield(
         for (i in 0 until particles.count) {
             drawCircle(
                 color = starColors[i % 3].copy(alpha = particles.alpha(i, timeSec)),
-                radius = particles.radius(i),
+                radius = particles.radius(i) * density * 0.75f,
                 center = Offset(particles.x(i) * size.width, particles.y(i) * size.height),
             )
         }
