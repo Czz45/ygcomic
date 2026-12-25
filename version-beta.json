@@ -1,8 +1,8 @@
 {
-  "size": 46738405,
-  "version": "0.1.383",
-  "code": 383,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.383/YGComic-0.1.383-release.apk",
-  "sha256": "ba3d1ab53103f532442b94b3401dfa40f37ee575ba52563c4cb64bbee13232e1",
-  "notes": "# YGComic 0.1.383\n\n- Folia 前排四主题（浮名 / 心象 / 群唱 / 云阶）改为直接搬 Folia 原版 React/Canvas 核心组件，不再使用 0.1.381 的独立简化重写：\n  - 直接复用 Folia v0.8.4 的 `VisualizerFume`、`VisualizerCadenza`、`VisualizerCappella`、`VisualizerPartita` 及其排版、镜头、散字、气泡、阶梯块、手写/发光动画模块，并打包内置头像与表情包资源（AGPL-3.0，详见 `docs/THIRD_PARTY_PORTS.md`）。\n  - 歌词桥接协议保持不变：`setLyrics / setPosition / setPlaying / setPalette / setTrackInfo` 原样对接，`classic`「流光」继续走原页面；四个 Folia 主题加载新的 `assets/folia/index.html?style=...`。\n  - 歌词时钟按 Folia 原版规则：普通 LRC 用 `estimateLrcLineEndTime` + `buildTimedWords` 补逐词时间；逐词歌词按最后一个词收束行尾；当前行严格按 `startTime <= t <= endTime` 判定，间奏不拖句。\n  - 仅做手机托管适配：去掉 Folia 桌面播放器的背景层、返回按钮与设置面板；字幕底距竖屏 76px / 横屏 24px；浮名在 <640px 竖屏降低活动行镜头缩放，避免整句被裁出屏幕；背景使用封面调色板的暗色径向渐变底。\n- 验证：JVM 单测通过；无头 Edge 400×869 竖屏验证四个主题的逐词与普通 LRC 歌词，截图确认原版浮名文章镜头、心象散字布局、群唱气泡栈、云阶阶梯块均正常渲染且无运行时报错。尚未在 Android 真机实机验收。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.382。"
+  "size": 47041609,
+  "version": "0.1.384",
+  "code": 384,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.384/YGComic-0.1.384-release.apk",
+  "sha256": "c5e6aa991532d00da7694b0afdb421212da4c854d230f10d1495a5b6ed7261d6",
+  "notes": "# YGComic 0.1.384\n\n- 补齐 Folia 前排四主题（浮名 / 心象 / 群唱 / 云阶）缺失的原版背景层与封面桥接：\n  - 默认启用 Folia 原版「隐现」`LatentBackground`：基于封面取色的点阵 + 流体 MeshGradient 背景，随播放/音频脉冲呼吸；同时打包原版通用几何、莫奈、漫游、空、嵌入六种背景核心，可通过 `?bg=` 或桥 `setBackground(mode)` 切换（默认 `latent`）。\n  - 原生侧新增封面传递：把 512px 封面压成 JPEG data URL 传入 WebView；群唱默认封面裁切头像、隐现/莫奈/漫游的封面取色现在都吃真实封面，不再固定占位。\n  - 主题底色改用原生封面调色板的 `deep`，不再只剩 `#09090b` 近纯黑底；`paletteJson` 增加 `deep`，`LiuguangPortStage` 增加 `backgroundMode` 参数（默认 `latent`）。\n- 验证：JVM 单测通过；Release 构建成功；无头 Edge 验证四个主题在隐现背景 + 真实封面下正常渲染，另验证通用 / 莫奈 / 漫游 / 空背景均无运行时报错；尚未在 Android 真机实机验收。\n- 仍有限：Folia 桌面背景设置面板、背景切换过渡层、TTML 和声层未搬；真实音频 FFT 仍由 WebView 侧模拟脉冲替代；`url` 嵌入背景因无图片列表为空。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.383。"
 }
