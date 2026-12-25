@@ -112,6 +112,8 @@ private class LiuguangWebViewController {
     private var webView: WebView? = null
     private var ready = false
     private val pending = ArrayList<String>()
+    /** ready 前也必须保留的最新歌词/调色板/播放状态，避免被 30Hz 进度队列挤掉导致空白。 */
+    private val sticky = LinkedHashMap<String, String>()
 
     @Synchronized
     fun createWebView(context: Context): WebView {
@@ -151,17 +153,23 @@ private class LiuguangWebViewController {
     private fun markReady() {
         ready = true
         val queued = ArrayList(pending)
+        val stickyScripts = ArrayList(sticky.values)
         pending.clear()
         webView?.post {
+            for (script in stickyScripts) evalNow(script)
             for (script in queued) evalNow(script)
         }
     }
 
     @Synchronized
-    private fun eval(script: String) {
+    private fun eval(script: String, stickyKey: String? = null) {
+        if (stickyKey != null) sticky[stickyKey] = script
         if (!ready) {
-            if (pending.size > 32) pending.removeAt(0)
-            pending.add(script)
+            // 进度 30Hz 更新，ready 前无需排队；歌词/调色板/播放状态由 sticky 保证重放
+            if (stickyKey == null) {
+                if (pending.size > 8) pending.removeAt(0)
+                pending.add(script)
+            }
             return
         }
         webView?.post { evalNow(script) }
@@ -171,10 +179,13 @@ private class LiuguangWebViewController {
         webView?.evaluateJavascript(script, null)
     }
 
-    fun setLyrics(json: String) = eval("LiuguangBridge.setLyrics(${LiuguangBridgePayload.quote(json)})")
+    fun setLyrics(json: String) =
+        eval("LiuguangBridge.setLyrics(${LiuguangBridgePayload.quote(json)})", "lyrics")
+
     fun setPosition(positionMs: Long) = eval("LiuguangBridge.setPosition(${positionMs / 1000.0})")
-    fun setPlaying(playing: Boolean) = eval("LiuguangBridge.setPlaying($playing)")
-    fun setPalette(json: String) = eval("LiuguangBridge.setPalette(${LiuguangBridgePayload.quote(json)})")
+    fun setPlaying(playing: Boolean) = eval("LiuguangBridge.setPlaying($playing)", "playing")
+    fun setPalette(json: String) =
+        eval("LiuguangBridge.setPalette(${LiuguangBridgePayload.quote(json)})", "palette")
 
     fun dispose() {
         webView?.stopLoading()
@@ -182,6 +193,7 @@ private class LiuguangWebViewController {
         webView = null
         ready = false
         pending.clear()
+        sticky.clear()
     }
 }
 
