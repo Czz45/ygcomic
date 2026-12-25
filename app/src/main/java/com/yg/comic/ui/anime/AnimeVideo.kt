@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +111,10 @@ import com.yg.comic.anime.kazumiVpnDetector
 import com.yg.comic.anime.AnimePlayerPrefs
 import com.yg.comic.anime.AnimePlayerSettings
 import com.yg.comic.R
+import com.yg.comic.data.ActivityKind
+import com.yg.comic.data.ActivityWork
+import com.yg.comic.data.ReadingActivityStore
+import com.yg.comic.ui.activity.TrackActivity
 import com.yg.comic.anime.AnimeAttempt
 import com.yg.comic.anime.AnimeViewModel
 import kotlin.math.abs
@@ -125,6 +130,8 @@ private class AnimeVideoClient(val player: ExoPlayer) {
     var position by mutableStateOf(0L)
     var duration by mutableStateOf(0L)
     var playing by mutableStateOf(false)
+    /** 只表示真正在出画面/声音（不含缓冲与暂停），用于阅读时长统计。 */
+    var playingForStats by mutableStateOf(false)
     var seekable by mutableStateOf(false)
     /** 308：外挂/内嵌字幕文本（ExoPlayer 解出来的 Cue） */
     var cues by mutableStateOf<List<String>>(emptyList())
@@ -135,6 +142,7 @@ private class AnimeVideoClient(val player: ExoPlayer) {
         position = player.currentPosition.coerceAtLeast(0L)
         duration = player.duration.coerceAtLeast(0L)
         playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+        playingForStats = player.isPlaying
         seekable = player.isCurrentMediaItemSeekable
     }
 }
@@ -165,6 +173,7 @@ internal fun AnimeVideo(
         var panel by remember { mutableStateOf(false) }
         val activity = remember(uiContext) { uiContext.hostActivity() }
         val autoNextFired = remember { mutableStateOf(false) }
+        val animeState by vm.state.collectAsState()
 
         val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
@@ -276,6 +285,32 @@ internal fun AnimeVideo(
                 client = null
             }
         }
+
+        // 番剧观看历史与时长：只在播放器真正 playing 时计时，暂停 / 缓冲 / 退出自动结算。
+        val animeWork = remember(showKey, animeState.show?.title, animeState.episode?.number, animeState.episode?.title, animeState.subject?.cover) {
+            val ep = animeState.episode
+            val showTitle = animeState.show?.title?.takeIf { it.isNotBlank() }
+                ?: ep?.showTitle?.takeIf { it.isNotBlank() }
+                ?: title.ifBlank { "番剧" }
+            val epLabel = ep?.let { e ->
+                "第${e.number}集" + (e.title?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+            } ?: "播放中"
+            ActivityWork(
+                workKey = "anime:$showKey",
+                kind = ActivityKind.ANIME,
+                title = showTitle,
+                subtitle = "番剧",
+                cover = animeState.subject?.cover,
+                progressText = epLabel,
+                route = "anime:$showKey",
+            )
+        }
+        val activityStore = remember(ctx) { ReadingActivityStore.get(ctx) }
+        TrackActivity(
+            store = activityStore,
+            work = animeWork,
+            active = client?.playingForStats == true,
+        )
 
         // 308：倍速随时改随时生效
         LaunchedEffect(client, settings.speed) {

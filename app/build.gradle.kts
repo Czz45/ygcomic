@@ -14,8 +14,8 @@ android {
         applicationId = "com.yg.comic"
         minSdk = 33 // This internal build uses the RC02 blur library.
         targetSdk = 35
-        versionCode = 389
-        versionName = "0.1.389"
+        versionCode = 390
+        versionName = "0.1.390"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             // 闁告瑦鍨电粩鐑藉礌閸涱厼娑ч悽顖ゅ濠€锟犲嫉?arm64闁挎稒绋掑﹢浼村捶閻楀煬渚€骞忛悢閿嬬彜閻庡湱鍋炵粊鎾籍閺堢數鐐?-PincludeEmulatorAbi 闁告梻濮村ú?x86_64闁?

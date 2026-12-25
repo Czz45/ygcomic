@@ -31,6 +31,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.yg.comic.data.BookRepository
 import com.yg.comic.data.LegadoBackupImporter
+import com.yg.comic.data.ReadingActivityStore
+import com.yg.comic.data.ReadingSnapshot
 import com.yg.comic.data.SettingsStore
 import com.yg.comic.model.*
 import com.yg.comic.sr.SRModel
@@ -79,7 +81,8 @@ fun SettingsScreen(
     val updateState by vm.updateState.collectAsState()
     val pluginStatus by vm.pluginStatus.collectAsState()
     val autoSortEnabled by vm.autoSortEnabled.collectAsState()
-    val readStats by store.readStats.collectAsState(initial = SettingsStore.ReadStats(0L, 0L))
+    val activityStore = remember { ReadingActivityStore.get(context) }
+    val activitySnapshot by activityStore.snapshot.collectAsState(initial = ReadingSnapshot())
     val srEnabled by store.srEnabled.collectAsState(initial = false)
     val srModelKey by store.srModelKey.collectAsState(initial = "realesrgan_anime_fast")
     val autoCropEnabled by store.autoCropEnabled.collectAsState(initial = false)
@@ -386,10 +389,17 @@ fun SettingsScreen(
                         )
                     }
                     ArrowPreference(
-                        title = "阅读时长",
-                        summary = "今日 ${formatDuration(readStats.todayMs)} · 累计 ${formatDuration(readStats.totalMs)}",
+                        title = "阅读与播放历史",
+                        summary = if (activitySnapshot.works.isEmpty()) "小说、漫画、听书、音乐、番剧统一记录"
+                        else "共 ${activitySnapshot.works.size} 部作品 · 点击查看全部历史",
+                        startAction = { PrefIcon(Icons.Filled.History) },
+                        onClick = { nav.navigate("activity_history") { launchSingleTop = true } },
+                    )
+                    ArrowPreference(
+                        title = "阅读时长与统计",
+                        summary = "今日 ${formatDuration(activitySnapshot.msOn(java.time.LocalDate.now()))} · 累计 ${formatDuration(activitySnapshot.totalMs)} · 连续 ${activitySnapshot.streakDays} 天",
                         startAction = { PrefIcon(Icons.Filled.Schedule) },
-                        onClick = {},
+                        onClick = { nav.navigate("reading_stats") { launchSingleTop = true } },
                     )
                 }
             }

@@ -44,6 +44,11 @@ import androidx.navigation.navArgument
 import androidx.navigation.toRoute
 import androidx.navigation.compose.*
 import com.yg.comic.anime.AnimeShelfStore
+import com.yg.comic.data.ActivityWork
+import com.yg.comic.data.MusicTrackEntity
+import com.yg.comic.data.ReadingActivityStore
+import com.yg.comic.ui.activity.ActivityHistoryScreen
+import com.yg.comic.ui.activity.ReadingStatsScreen
 import com.yg.comic.ui.anime.AnimePane
 import com.yg.comic.ui.anime.AnimeShelfRoute
 import com.yg.comic.data.BookRepository
@@ -99,9 +104,16 @@ private fun readerPopExit() = fadeOut(tween(NAV_MS))
 fun AppRoot(store: SettingsStore) {
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.yg.comic.YGComicApp
     val repo = remember { app.repo }
+    val activityStore = remember { ReadingActivityStore.get(app) }
     val musicController = remember { MusicController.get(app) }
     val musicState by musicController.state.collectAsStateWithLifecycle()
     val showFloatingMusicButton = musicState.hasTrack && musicState.current != null
+    // 收起动画期间继续展示上一首的封面与信息，避免槽位缩回时突然空白或重置重来。
+    var lastFloatingTrack by remember { mutableStateOf<MusicTrackEntity?>(null) }
+    LaunchedEffect(musicState.current?.trackUri, musicState.current?.coverArt, musicState.current?.folderUri) {
+        musicState.current?.let { lastFloatingTrack = it }
+    }
+    val displayedFloatingTrack = musicState.current ?: lastFloatingTrack
     // 378：右下圆钮实测矩形（根坐标），供播放页圆形放大转场定位圆心；0.5px 去重避免重组回环。
     var floatingButtonBounds by remember { mutableStateOf<Rect?>(null) }
     var lyricsTopLeft by remember { mutableStateOf(Offset.Zero) }
@@ -122,6 +134,24 @@ fun AppRoot(store: SettingsStore) {
     val openLyrics = {
         lyricsTransitionRunning = true
         navController.navigate("lyrics") { launchSingleTop = true }
+    }
+    // 历史 / 统计里点某部作品：按类型回到对应内容（书 → 阅读/听书页，番剧 → 番剧播放链路，音乐 → 音乐页）。
+    val openActivityWork: (ActivityWork) -> Unit = { work ->
+        val route = work.route
+        when {
+            route.startsWith("reader:") -> {
+                val id = route.removePrefix("reader:").toLongOrNull()
+                if (id != null) navController.navigate("reader/$id") { launchSingleTop = true }
+            }
+            route.startsWith("anime:") -> {
+                val key = route.removePrefix("anime:")
+                if (key.isNotBlank()) navController.navigate(AnimeShelfRoute(key)) { launchSingleTop = true }
+            }
+            else -> navController.navigate(Tab.Music.route) {
+                popUpTo(Tab.Home.route) { inclusive = false }
+                launchSingleTop = true
+            }
+        }
     }
     // 外部共享进来的书源（开源阅读分享 / 文件打开）：一旦到达就跳到书源页，由该页消费并导入。
     val sharedPending by com.yg.comic.ui.source.SharedSource.pending.collectAsState()
@@ -367,6 +397,24 @@ fun AppRoot(store: SettingsStore) {
                     }
                 }
             }
+            composable("activity_history") {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    ActivityHistoryScreen(
+                        store = activityStore,
+                        onBack = { navController.popBackStack() },
+                        onOpenWork = openActivityWork,
+                    )
+                }
+            }
+            composable("reading_stats") {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    ReadingStatsScreen(
+                        store = activityStore,
+                        onBack = { navController.popBackStack() },
+                        onOpenWork = openActivityWork,
+                    )
+                }
+            }
             composable("kazumi_sources") {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
                     com.yg.comic.ui.source.BookSourceScreen(
@@ -444,28 +492,44 @@ fun AppRoot(store: SettingsStore) {
                             }
                         }
                     },
-                    // 376：无音频（未加载当前曲目）时整个按钮不渲染、不占宽；暂停态仍保留显示。
-                    endSlotWidth = if (showFloatingMusicButton) FLOATING_MUSIC_BUTTON_DP.dp else 0.dp,
-                    endSlot = if (showFloatingMusicButton) {
-                        {
-                            Box(
-                                Modifier.onGloballyPositioned { coords ->
-                                    val bounds = coords.boundsInRoot()
-                                    if (floatingButtonBounds != bounds) floatingButtonBounds = bounds
-                                },
-                            ) {
-                                FloatingMusicCoverButton(
-                                    trackUri = musicState.current?.trackUri,
-                                    playing = musicState.playing,
-                                    onClick = {
-                                        // 378：筛选层开着时先收起再进播放页，绝不静默吞掉点击。
-                                        if (shelfFilter.show) shelfFilter.dismiss()
+                    // 376：无音频时槽位平滑收为 0；有音频时圆钮淡入、轻微放大回弹，胶囊宽度同步缓动，不跳出、不重置。
+                    endSlotWidth = FLOATING_MUSIC_BUTTON_DP.dp,
+                    endSlotVisible = showFloatingMusicButton,
+                    endSlot = {
+                        Box(
+                            Modifier.onGloballyPositioned { coords ->
+                                val bounds = coords.boundsInRoot()
+                                if (floatingButtonBounds != bounds) floatingButtonBounds = bounds
+                            },
+                        ) {
+                            val cur = displayedFloatingTrack
+                            val isAudiobook = cur?.folderUri?.startsWith("audiobook:") == true
+                            FloatingMusicCoverButton(
+                                trackUri = cur?.trackUri,
+                                playing = musicState.playing && musicState.current != null,
+                                coverArt = cur?.coverArt,
+                                isAudiobook = isAudiobook,
+                                onClick = {
+                                    // 筛选层开着时先收起再进目标页，绝不静默吞掉点击。
+                                    if (shelfFilter.show) shelfFilter.dismiss()
+                                    val folder = musicState.current?.folderUri.orEmpty()
+                                    val queueId = if (folder.startsWith("audiobook:")) folder.removePrefix("audiobook:") else null
+                                    val audiobookId = when {
+                                        queueId == null -> null
+                                        (queueId.toLongOrNull() ?: 0L) > 0L -> queueId.toLongOrNull()
+                                        queueId.startsWith("temp:") -> -1L
+                                        else -> null
+                                    }
+                                    if (audiobookId != null) {
+                                        // 听书时点击圆钮直接回这本书的听书播放页，不再误进音乐歌词页。
+                                        navController.navigate("reader/$audiobookId") { launchSingleTop = true }
+                                    } else {
                                         openLyrics()
-                                    },
-                                )
-                            }
+                                    }
+                                },
+                            )
                         }
-                    } else null,
+                    },
                 )
             }
         }

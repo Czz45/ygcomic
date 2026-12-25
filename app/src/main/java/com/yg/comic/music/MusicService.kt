@@ -9,11 +9,24 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadata
+import android.media.MediaMetadataRetriever
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import coil3.BitmapImage
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.Executors
+import kotlin.math.max
 
 /**
  * 音乐后台前台服务 + MediaSession。
@@ -44,6 +57,12 @@ class MusicService : Service() {
 
     private lateinit var controller: MusicController
     private var session: MediaSession? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val artExecutor = Executors.newSingleThreadExecutor()
+    private val artCache = HashMap<String, Bitmap?>()
+    private val artLoading = HashSet<String>()
+    private var currentArtKey: String? = null
+    private var currentArt: Bitmap? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -113,11 +132,86 @@ class MusicService : Service() {
         return PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
+    private fun artKeyOf(st: MusicController.PlaybackState): String? {
+        val track = st.current ?: return null
+        return "${track.coverArt.orEmpty()}|${track.trackUri}"
+    }
+
+    /** 当前曲目封面已命中缓存时直接返回；否则后台加载完成后刷新通知与锁屏封面。 */
+    private fun requestArtIfNeeded(st: MusicController.PlaybackState) {
+        val key = artKeyOf(st)
+        if (key == null) {
+            currentArtKey = null
+            currentArt = null
+            return
+        }
+        if (currentArtKey == key) return
+        currentArtKey = key
+        if (artCache.containsKey(key)) {
+            currentArt = artCache[key]
+            return
+        }
+        currentArt = null
+        if (!artLoading.add(key)) return
+        val cover = st.current?.coverArt?.takeIf { it.isNotBlank() }
+        val uri = st.current?.trackUri
+        val audiobook = st.current?.folderUri?.startsWith("audiobook:") == true
+        artExecutor.execute {
+            val bmp = runCatching {
+                if (cover != null) loadCoverWithCoil(cover)
+                else if (!audiobook && !uri.isNullOrBlank()) loadEmbeddedArt(uri)
+                else null
+            }.getOrNull()
+            mainHandler.post {
+                if (artCache.size > 8) artCache.clear()
+                artCache[key] = bmp
+                artLoading.remove(key)
+                if (artKeyOf(controller.state.value) == key) {
+                    currentArt = bmp
+                    pushNotification()
+                }
+            }
+        }
+    }
+
+    private fun loadCoverWithCoil(cover: String): Bitmap? = runBlocking {
+        val request = ImageRequest.Builder(this@MusicService)
+            .data(cover)
+            .allowHardware(false)
+            .build()
+        (imageLoader.execute(request).image as? BitmapImage)?.bitmap
+    }
+
+    private fun loadEmbeddedArt(trackUri: String): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(this, Uri.parse(trackUri))
+            val bytes = retriever.embeddedPicture ?: return null
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val side = max(raw.width, raw.height)
+            if (side <= 512) raw
+            else {
+                val scale = 512f / side
+                Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * scale).toInt().coerceAtLeast(1),
+                    (raw.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     private fun buildNotification(): Notification {
         val st = controller.state.value
         val title = st.current?.title ?: "音乐"
         val artist = st.current?.artist?.ifBlank { "YGComic" } ?: "YGComic"
         val playing = st.playing
+        val art = currentArt
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
         else @Suppress("DEPRECATION") Notification.Builder(this)
         builder
@@ -135,6 +229,7 @@ class MusicService : Service() {
                 actionIntent(ACTION_TOGGLE),
             )
             .addAction(android.R.drawable.ic_media_next, "下一首", actionIntent(ACTION_NEXT))
+        if (art != null) builder.setLargeIcon(art)
         contentIntent()?.let { builder.setContentIntent(it) }
         session?.let { sess ->
             if (Build.VERSION.SDK_INT >= 21) {
@@ -146,6 +241,8 @@ class MusicService : Service() {
 
     private fun pushNotification() {
         val st = controller.state.value
+        requestArtIfNeeded(st)
+        val art = currentArt
         // 更新媒体会话状态
         session?.let { sess ->
             val stateInt = when {
@@ -154,13 +251,15 @@ class MusicService : Service() {
                 else -> PlaybackState.STATE_STOPPED
             }
             runCatching {
-                sess.setMetadata(
-                    MediaMetadata.Builder()
-                        .putString(MediaMetadata.METADATA_KEY_TITLE, st.current?.title ?: "音乐")
-                        .putString(MediaMetadata.METADATA_KEY_ARTIST, st.current?.artist ?: "YGComic")
-                        .putLong(MediaMetadata.METADATA_KEY_DURATION, st.durationMs)
-                        .build()
-                )
+                val metadata = MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, st.current?.title ?: "音乐")
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, st.current?.artist ?: "YGComic")
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, st.durationMs)
+                if (art != null) {
+                    metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+                    metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+                }
+                sess.setMetadata(metadata.build())
                 sess.setPlaybackState(
                     PlaybackState.Builder()
                         .setActions(
@@ -206,6 +305,8 @@ class MusicService : Service() {
     override fun onDestroy() {
         runCatching { unregisterReceiver(receiver) }
         controller.onChanged = null
+        runCatching { mainHandler.removeCallbacksAndMessages(null) }
+        runCatching { artExecutor.shutdownNow() }
         runCatching { session?.isActive = false; session?.release() }
         session = null
         super.onDestroy()

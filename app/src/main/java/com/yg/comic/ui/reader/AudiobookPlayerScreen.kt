@@ -72,7 +72,7 @@ fun AudiobookPlayerScreen(
     val queueTag = vm.queueTag
     val isThisBookQueue = playback.queue.firstOrNull()?.folderUri == queueTag
 
-    val tracks = remember(chapters, title, queueTag) {
+    val tracks = remember(chapters, title, coverUrl, queueTag) {
         chapters.mapIndexed { i, ch ->
             MusicTrackEntity(
                 id = -(i + 1L),                        // 虚拟 id（≠ 本地音乐真实 id）
@@ -81,6 +81,7 @@ fun AudiobookPlayerScreen(
                 title = ch.title,
                 artist = title,
                 sortIndex = i,
+                coverArt = coverUrl.takeIf { it.isNotBlank() },
             )
         }
     }

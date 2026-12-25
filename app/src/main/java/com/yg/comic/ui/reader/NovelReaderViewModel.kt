@@ -514,16 +514,8 @@ class NovelReaderViewModel(
         _aloudError.value = null
     }
 
-    // ===== 阅读时间统计：每 30 秒把本页停留时长累计到 SettingsStore，离开阅读页(onCleared)结算尾差 =====
-    private var readTickMs = System.currentTimeMillis()
-    private fun flushReadTime() {
-        val now = System.currentTimeMillis()
-        val delta = now - readTickMs
-        readTickMs = now
-        if (delta > 0) {
-            try { runBlocking(Dispatchers.IO) { store.addReadMs(delta) } } catch (_: Exception) {}
-        }
-    }
+    // ===== 阅读时间统计已迁移到 ReadingActivityStore（按作品、仅前台阅读时计时，界面层统一结算） =====
+    private fun flushReadTime() = Unit
 
 
     /** 网络书状态：加载中/失败信息（供 UI 显示） */
@@ -1405,12 +1397,6 @@ class NovelReaderViewModel(
     }
 
     init {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(30_000L)
-                flushReadTime()
-            }
-        }
         viewModelScope.launch { store.novelReader.collect { _settingsLoaded.value = true } }
         // 智能排序开关：持久化恢复，目录重建时 rebuildTocDisplay 读到最新值
         viewModelScope.launch {

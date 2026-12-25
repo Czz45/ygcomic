@@ -73,8 +73,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yg.comic.data.ActivityKind
+import com.yg.comic.data.ActivityWork
 import com.yg.comic.data.BookRepository
+import com.yg.comic.data.ReadingActivityStore
 import com.yg.comic.data.SettingsStore
+import com.yg.comic.ui.activity.TrackActivity
 import com.yg.comic.engine.ReaderChapterLayout
 import com.yg.comic.engine.ReaderCharBox
 import com.yg.comic.engine.ReaderLayoutSpec
@@ -472,6 +476,39 @@ private fun NovelReaderContent(
     val currentChapterRaw: String = if (settingsLoaded && rawText.isNotBlank() && chapters.isNotEmpty() &&
         currentChapterIndex in chapters.indices
     ) TxtLive.chapterText(rawText, chapters[currentChapterIndex]) else ""
+    // 小说阅读时长：按作品记录，仅当前页前台且正文已就绪时计时；退出 / 进后台自动结算。
+    val timedBook by produceState<com.yg.comic.model.Book?>(initialValue = null, bookId) {
+        value = runCatching { repo.books.first().firstOrNull { it.id == bookId } }.getOrNull()
+    }
+    val activityAppContext = LocalContext.current.applicationContext
+    val activityStore = remember { ReadingActivityStore.get(activityAppContext) }
+    val tempRead = if (bookId <= 0L) com.yg.comic.ui.detail.SharedTempRead.current else null
+    val novelWork = when {
+        bookId > 0L -> ActivityWork(
+            workKey = "book:$bookId",
+            kind = ActivityKind.NOVEL,
+            title = title.ifBlank { timedBook?.title ?: "小说" },
+            subtitle = timedBook?.sourceLabel?.takeIf { it.isNotBlank() } ?: "",
+            cover = timedBook?.coverPath,
+            progressText = chapters.getOrNull(currentChapterIndex)?.title?.takeIf { it.isNotBlank() } ?: "",
+            route = "reader:$bookId",
+        )
+        tempRead != null -> ActivityWork(
+            workKey = "temp-novel:${tempRead.sourceId}:${tempRead.bookUrl}",
+            kind = ActivityKind.NOVEL,
+            title = title.ifBlank { tempRead.title.ifBlank { "小说" } },
+            subtitle = tempRead.sourceName,
+            cover = tempRead.coverUrl.takeIf { it.isNotBlank() },
+            progressText = chapters.getOrNull(currentChapterIndex)?.title?.takeIf { it.isNotBlank() } ?: "",
+            route = "reader:-1",
+        )
+        else -> null
+    }
+    TrackActivity(
+        store = activityStore,
+        work = novelWork,
+        active = loaded && currentChapterRaw.isNotBlank(),
+    )
     // 选字预热开关作为 key：首屏先出正文（charBoxes 空），预热完成后置 true → 本 remember 重算，
     // 走 warmed 路径正常建 charBoxes（或直接命中缓存），页面用精确坐标重建一次。
     val selWarmedForPages by _NovelSelWarmUp

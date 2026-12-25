@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.*
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.runtime.*
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,8 +57,12 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.BitmapImage
 import coil3.imageLoader
+import com.yg.comic.data.ActivityKind
+import com.yg.comic.data.ActivityWork
 import com.yg.comic.data.BookRepository
+import com.yg.comic.data.ReadingActivityStore
 import com.yg.comic.data.SettingsStore
+import com.yg.comic.ui.activity.TrackActivity
 import com.yg.comic.engine.ImageCache
 import com.yg.comic.engine.PdfLive
 import com.yg.comic.engine.TxtLive
@@ -177,6 +182,40 @@ fun ReaderScreen(
         if (lum != null) pageLuminance = lum
     }
     val chromeTint = readerChromeTint(pageLuminance)
+
+    // 漫画 / PDF 阅读时长：只在当前阅读页可见且内容已加载时计时；小说/听书各自走独立追踪，不在这里重复计。
+    val timedBook by produceState<com.yg.comic.model.Book?>(initialValue = null, bookId) {
+        value = runCatching { repo.books.first().firstOrNull { it.id == bookId } }.getOrNull()
+    }
+    val activityStore = remember { ReadingActivityStore.get(context) }
+    val tempComic = if (!isTxt && !isAudiobook && bookId <= 0L) com.yg.comic.ui.detail.SharedTempRead.current else null
+    val comicWork = when {
+        isTxt || isAudiobook -> null
+        bookId > 0L -> ActivityWork(
+            workKey = "book:$bookId",
+            kind = ActivityKind.COMIC,
+            title = title.ifBlank { timedBook?.title ?: "漫画" },
+            subtitle = timedBook?.sourceLabel?.takeIf { it.isNotBlank() } ?: "",
+            cover = timedBook?.coverPath,
+            progressText = if (pages.isNotEmpty()) "第 ${(current + 1).coerceIn(1, pages.size)} / ${pages.size} 页" else "",
+            route = "reader:$bookId",
+        )
+        tempComic != null -> ActivityWork(
+            workKey = "temp-comic:${tempComic.sourceId}:${tempComic.bookUrl}",
+            kind = ActivityKind.COMIC,
+            title = title.ifBlank { tempComic.title.ifBlank { "漫画" } },
+            subtitle = tempComic.sourceName,
+            cover = tempComic.coverUrl.takeIf { it.isNotBlank() },
+            progressText = if (pages.isNotEmpty()) "第 ${(current + 1).coerceIn(1, pages.size)} / ${pages.size} 页" else "",
+            route = "reader:-1",
+        )
+        else -> null
+    }
+    TrackActivity(
+        store = activityStore,
+        work = comicWork,
+        active = loaded && !isTxt && !isAudiobook && pages.isNotEmpty(),
+    )
 
     // 小说：走独立的小说阅读器（独立 ViewModel、独立排版设置、字符偏移进度）。
     // 听书：AUDIOBOOK（听书源）走独立音频播放器

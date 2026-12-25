@@ -191,6 +191,8 @@ data class MusicTrackEntity(
     val artist: String = "",
     val durationMs: Long = 0,
     val sortIndex: Int = 0,
+    /** 听书书封 / 外部封面（仅内存队列使用，不落 music_tracks 表）。 */
+    val coverArt: String? = null,
 )
 
 private class DbOpenHelper(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "ygcomic.db", null, 14) {

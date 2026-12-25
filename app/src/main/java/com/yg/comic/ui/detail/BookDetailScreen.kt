@@ -27,7 +27,10 @@ import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -217,14 +220,37 @@ fun BookDetailScreen(
                 }
             }
 
-            // 简介
+            // 简介：默认最多 4 行，超出显示省略号并可点击展开/收起
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Text("简介", fontWeight = FontWeight.Bold, fontSize = MiuixTheme.textStyles.body1.fontSize)
                     Spacer(Modifier.height(4.dp))
                     val intro = detail?.intro?.ifBlank { "暂无简介" } ?: "暂无简介"
-                    SelectionContainer {
-                        Text(intro, fontSize = MiuixTheme.textStyles.body2.fontSize)
+                    var introExpanded by remember(intro) { mutableStateOf(false) }
+                    var introOverflow by remember(intro) { mutableStateOf(false) }
+                    val canToggle = introOverflow || introExpanded
+                    Text(
+                        text = intro,
+                        fontSize = MiuixTheme.textStyles.body2.fontSize,
+                        maxLines = if (introExpanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { result ->
+                            if (!introExpanded) introOverflow = result.hasVisualOverflow
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = canToggle) { introExpanded = !introExpanded },
+                    )
+                    if (canToggle) {
+                        Text(
+                            text = if (introExpanded) "收起" else "展开全部",
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clickable { introExpanded = !introExpanded },
+                        )
                     }
                 }
             }

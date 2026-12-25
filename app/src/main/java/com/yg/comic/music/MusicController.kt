@@ -5,7 +5,11 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import com.yg.comic.data.ActivityKind
+import com.yg.comic.data.ActivityWork
 import com.yg.comic.data.MusicTrackEntity
+import com.yg.comic.data.ReadingActivityStore
 import com.yg.comic.ui.reader.AudiobookPlayback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,11 +79,15 @@ class MusicController private constructor(private val appContext: Context) {
     private var tickerRunning = false
     private var errorStreak = 0
     private var pendingStartMs: Long = 0L
+    private val activityStore by lazy { ReadingActivityStore.get(appContext) }
+    private var openedWorkKey: String? = null
+    private var listenMarkMs: Long = 0L
 
     private val ticker = object : Runnable {
         override fun run() {
             val p = player
             if (p != null && _state.value.playing) {
+                tickListen()
                 runCatching {
                     _state.value = _state.value.copy(
                         positionMs = p.currentPosition.toLong().coerceAtLeast(0L),
@@ -99,9 +107,85 @@ class MusicController private constructor(private val appContext: Context) {
 
     private fun isAudiobookState(s: PlaybackState): Boolean = isAudiobookTrack(s.current)
 
+    /** 当前播放项映射成统一历史 / 时长条目。听书按整本书聚合，音乐按单曲记录。 */
+    private fun activityWorkFor(track: MusicTrackEntity?): ActivityWork? {
+        if (track == null) return null
+        return if (isAudiobookTrack(track)) {
+            val queueId = track.folderUri.removePrefix("audiobook:")
+            val bookId = queueId.toLongOrNull()
+            ActivityWork(
+                workKey = "audiobook:$queueId",
+                kind = ActivityKind.AUDIOBOOK,
+                title = track.artist.ifBlank { "听书" },
+                subtitle = "听书",
+                cover = track.coverArt?.takeIf { it.isNotBlank() },
+                progressText = track.title,
+                route = when {
+                    bookId != null && bookId > 0L -> "reader:$bookId"
+                    queueId.startsWith("temp:") -> "reader:-1"
+                    else -> "music"
+                },
+            )
+        } else {
+            ActivityWork(
+                workKey = "music:${track.trackUri}",
+                kind = ActivityKind.MUSIC,
+                title = track.title.ifBlank { "本地音乐" },
+                subtitle = track.artist.ifBlank { "本地音乐" },
+                cover = track.coverArt?.takeIf { it.isNotBlank() },
+                progressText = "正在播放",
+                route = "music",
+            )
+        }
+    }
+
+    /** 结算从上次落库到现在的真实播放时长（暂停 / 切歌 / 停止 / 进后台前调用）。 */
+    private fun settleListen() {
+        val mark = listenMarkMs
+        if (mark <= 0L) return
+        listenMarkMs = 0L
+        val now = SystemClock.elapsedRealtime()
+        val delta = (now - mark).coerceAtLeast(0L)
+        if (delta >= 1_000L) {
+            // 只有听书计入「阅读/收听时长」；本地音乐只记播放历史，不污染阅读统计。
+            activityWorkFor(_state.value.current)?.takeIf { it.kind == ActivityKind.AUDIOBOOK }?.let {
+                activityStore.addActiveTime(it, delta)
+            }
+        }
+    }
+
+    /** 真正开始出声时调用：记历史；听书额外开始计时。 */
+    private fun beginListen() {
+        val work = activityWorkFor(_state.value.current) ?: return
+        activityStore.touch(work)
+        if (openedWorkKey != work.workKey) {
+            openedWorkKey = work.workKey
+            activityStore.recordOpen(work)
+        }
+        listenMarkMs = if (work.kind == ActivityKind.AUDIOBOOK) {
+            if (listenMarkMs == 0L) SystemClock.elapsedRealtime() else listenMarkMs
+        } else 0L
+    }
+
+    /** 播放中每 500ms 检查一次；满 10 秒落库一次，避免每帧写库。 */
+    private fun tickListen() {
+        val mark = listenMarkMs
+        if (mark <= 0L) return
+        val now = SystemClock.elapsedRealtime()
+        val delta = now - mark
+        if (delta >= 10_000L) {
+            activityWorkFor(_state.value.current)?.takeIf { it.kind == ActivityKind.AUDIOBOOK }?.let {
+                activityStore.addActiveTime(it, delta)
+            }
+            listenMarkMs = now
+        }
+    }
+
     /** 用新队列开始播放第 startIndex 首；startAtMs 用于听书恢复上次进度。 */
     fun playQueue(context: Context, queue: List<MusicTrackEntity>, startIndex: Int, startAtMs: Long = 0L) {
         if (queue.isEmpty()) return
+        settleListen()
+        openedWorkKey = null
         val idx = startIndex.coerceIn(0, queue.lastIndex)
         pendingStartMs = startAtMs.coerceAtLeast(0L)
         errorStreak = 0
@@ -133,6 +217,7 @@ class MusicController private constructor(private val appContext: Context) {
             return
         }
         if (s.playing) {
+            settleListen()
             runCatching { p.pause() }
             _state.value = s.copy(playing = false)
             stopTicker()
@@ -142,6 +227,7 @@ class MusicController private constructor(private val appContext: Context) {
             runCatching { p.start() }
             applySpeed(p, s.playbackSpeed)
             _state.value = s.copy(playing = true)
+            beginListen()
             startTicker()
             syncService()
             notifyChanged()
@@ -151,6 +237,7 @@ class MusicController private constructor(private val appContext: Context) {
     fun next(context: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
+        settleListen()
         val audio = isAudiobookState(s)
         val next = s.index + 1
         if (next > s.queue.lastIndex) {
@@ -169,6 +256,7 @@ class MusicController private constructor(private val appContext: Context) {
     fun prev(context: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
+        settleListen()
         val audio = isAudiobookState(s)
         val prev = s.index - 1
         if (prev < 0) {
@@ -188,6 +276,7 @@ class MusicController private constructor(private val appContext: Context) {
     fun playAt(context: Context, index: Int) {
         val s = _state.value
         if (index !in s.queue.indices) return
+        settleListen()
         pendingStartMs = 0L
         errorStreak = 0
         _state.value = s.copy(index = index, positionMs = 0L, error = null)
@@ -228,6 +317,8 @@ class MusicController private constructor(private val appContext: Context) {
 
     /** 停止并清空（服务停止时调）。 */
     fun stop() {
+        settleListen()
+        openedWorkKey = null
         generation++
         prepareJob?.cancel()
         prepareJob = null
@@ -243,6 +334,7 @@ class MusicController private constructor(private val appContext: Context) {
     }
 
     private fun startCurrent(context: Context) {
+        settleListen()
         val track = _state.value.current ?: return
         val gen = ++generation
         val audioBook = isAudiobookTrack(track)
@@ -302,6 +394,7 @@ class MusicController private constructor(private val appContext: Context) {
                         positionMs = startAt,
                         durationMs = safeDuration(p),
                     )
+                    beginListen()
                     errorStreak = 0
                     startTicker()
                     syncService()
@@ -314,6 +407,7 @@ class MusicController private constructor(private val appContext: Context) {
                         if (st.index < st.queue.lastIndex) {
                             advanceAfterComplete(context)
                         } else {
+                            settleListen()
                             stopTicker()
                             _state.value = st.copy(playing = false, positionMs = st.durationMs)
                             syncService()
@@ -345,6 +439,7 @@ class MusicController private constructor(private val appContext: Context) {
 
     private fun failTrack(context: Context, gen: Int, message: String, audioBook: Boolean) {
         if (gen != generation) return
+        settleListen()
         releasePlayer()
         errorStreak++
         if (audioBook) {
@@ -367,6 +462,7 @@ class MusicController private constructor(private val appContext: Context) {
     }
 
     private fun advanceAfterComplete(context: Context) {
+        settleListen()
         val s = _state.value
         if (s.queue.isEmpty()) return
         val audio = isAudiobookState(s)
