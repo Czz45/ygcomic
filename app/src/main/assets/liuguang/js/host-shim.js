@@ -119,10 +119,10 @@
     return c;
   }
 
-  // 按屏幕面积缩放粒子预算，低端机降级（原版 420 基准 * headroom；手机竖屏下限 0.8 保证星河可见）
+  // 按屏幕面积缩放粒子预算；380 提高星河密度（基准 1800 颗，竖屏下限 0.9 → 约 1620 颗）
   function particleBudgetHeadroom() {
     var area = global.innerWidth * global.innerHeight;
-    return clampRange(area / (1080 * 1920), 0.8, 1.15);
+    return clampRange(area / (1080 * 1920), 0.9, 1.35);
   }
 
   // 原版 12-particle-budget.js:123-145,149-185 的简化（无运行时画质切换）

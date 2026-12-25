@@ -155,4 +155,23 @@ class Lyric373FixesTest {
         assertEquals(0, LyricMatch.localLrcMatchLevel("晴天", "晴天娃娃.lrc"))
         assertEquals(0, LyricMatch.localLrcMatchLevel("晴天", "雨天.lrc"))
     }
+
+    // ---------- 380：歌手 - 歌名 形式不能因歌手段相同而串歌 ----------
+
+    @Test
+    fun lrc_dash_names_with_same_artist_do_not_cross_match() {
+        // 旧实现把两段都截成「周杰伦」，发如雪.lrc 会命中晴天/稻香。
+        assertEquals(0, LyricMatch.localLrcMatchLevel("周杰伦 - 稻香", "周杰伦 - 发如雪.lrc"))
+        assertEquals(0, LyricMatch.localLrcMatchLevel("周杰伦 - 晴天", "周杰伦 - 发如雪.lrc", "周杰伦"))
+        assertFalse(LyricMatch.isPlausibleLrcNameMatch("周杰伦 - 稻香", "周杰伦 - 发如雪.lrc"))
+        assertFalse(LyricMatch.isPlausibleLrcNameMatch("周杰伦 - 稻香", "周杰伦.lrc", "周杰伦"))
+    }
+
+    @Test
+    fun lrc_dash_names_still_match_same_song() {
+        assertEquals(2, LyricMatch.localLrcMatchLevel("周杰伦 - 稻香", "周杰伦 - 稻香.lrc"))
+        assertEquals(2, LyricMatch.localLrcMatchLevel("周杰伦 - 稻香", "周杰伦 - 稻香.lrc", "周杰伦"))
+        assertEquals(1, LyricMatch.localLrcMatchLevel("周杰伦 - 稻香", "稻香.lrc", "周杰伦"))
+        assertEquals(1, LyricMatch.localLrcMatchLevel("稻香", "周杰伦 - 稻香.lrc", "周杰伦"))
+    }
 }

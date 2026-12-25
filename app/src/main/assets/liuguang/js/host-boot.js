@@ -17,8 +17,10 @@
     if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
       throw new Error('WebGL context unavailable');
     }
-    var dpr = Math.min(globalThis.devicePixelRatio || 1, 1.35);
+    // 380：粒子组字需要更清晰的字形采样，WebView 渲染倍率上限 1.35 → 2.0（只多 1.6k 个点，开销可忽略）。
+    var dpr = Math.min(globalThis.devicePixelRatio || 1, 2.0);
     renderer.setPixelRatio(dpr);
+    host.rendererPixelRatio = dpr;
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     // 原版点径按桌面像素比调校；WebView 把 pixelRatio 限制到 1.35 后点只剩 1~2px，放大 2.1 倍保证可见。
     host.uniforms.uPixel.value = dpr * 2.1;
@@ -48,6 +50,7 @@
     host.camera.updateProjectionMatrix();
     if (renderer) {
       renderer.setSize(w, h, false);
+      host.rendererPixelRatio = renderer.getPixelRatio();
       host.uniforms.uPixel.value = renderer.getPixelRatio() * 2.1;
     }
   });
@@ -76,6 +79,9 @@
       ? { userData: { lyric: { textWorldW: 4.2, textWorldH: 0.58 } } }
       : { userData: { lyric: { textWorldW: 3.4, textWorldH: 0.58 } } };
     if (typeof updateLyricStarRiver === 'function') updateLyricStarRiver(dt);
+    if (window.LiuguangParticleLyrics && typeof window.LiuguangParticleLyrics.update === 'function') {
+      window.LiuguangParticleLyrics.update(dt);
+    }
     var river = host.stageLyrics.starRiver;
     if (river && river.material && river.material.uniforms && fx.lyricGlowParticles !== false
         && fx.preset !== SKULL_PRESET_INDEX) {
@@ -128,6 +134,8 @@
           ? host.stageLyrics.starRiver.geometry.drawRange.count : 0,
         starRiverRenderedPoints: renderer && renderer.info && renderer.info.render
           ? renderer.info.render.points : -1,
+        particleLyrics: window.LiuguangParticleLyrics && window.LiuguangParticleLyrics.debugState
+          ? window.LiuguangParticleLyrics.debugState() : null,
         words: typeof window.__mineradioFoliaWords === 'function' ? window.__mineradioFoliaWords() : []
       };
     }

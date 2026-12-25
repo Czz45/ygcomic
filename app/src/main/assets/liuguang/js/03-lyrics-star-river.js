@@ -21,7 +21,8 @@ function ensureLyricStarRiver() {
   if (!stageLyrics.group || stageLyrics.starRiver) return stageLyrics.starRiver;
   // 基准星数；几何体按预算余量多分配，让"超高"档能画到基准之上。
   // Base star count; the geometry allocates the budget headroom so the top tier can exceed it.
-  var baseCount = 420;
+  // 380：用户反馈 336 颗太稀疏，基准 420 → 1800（竖屏实际约 1620 颗）。
+  var baseCount = 1800;
   var count = Math.round(baseCount * particleBudgetHeadroom());
   var geo = new THREE.BufferGeometry();
   var seeds = new Float32Array(count);

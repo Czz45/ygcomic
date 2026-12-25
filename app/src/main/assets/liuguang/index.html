@@ -18,6 +18,8 @@
     #gl-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     #folia-classic-lyrics { z-index: 2; }
     .folia-classic-translation { z-index: 3; }
+    /* 380：粒子组字初始化成功后隐藏 DOM 正文；若粒子模块异常，DOM 文字自动恢复显示。 */
+    html.pl-particle-on #folia-classic-lyrics .folia-classic-line { opacity: 0 !important; }
   </style>
 </head>
 <body>
@@ -27,6 +29,7 @@
   <script src="js/03-lyrics-star-river.js"></script>
   <script src="js/17-cjk-word-segmenter.js"></script>
   <script src="js/16-folia-classic-lyrics.js"></script>
+  <script src="js/18-particle-lyrics.js"></script>
   <script src="js/host-boot.js"></script>
 </body>
 </html>

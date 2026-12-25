@@ -33,16 +33,12 @@ object LyricMatch {
     private val BRACKET_JUNK = Regex("""[（(【\[][^）)】\]]*[）)】\]]""")
 
     /**
-     * 宽松 base：去括号内容、` - 歌手` 后缀、多余空白，小写。
-     * 用于「歌名 - 歌手.lrc」这类文件名的模糊匹配。
+     * 宽松 base：去括号内容、压缩空白、小写。
+     * 380：保留 `歌手 - 歌名` 的完整两段——此前一律截断第一个 ` - ` 之前，
+     * 导致「周杰伦 - 晴天.lrc」和「周杰伦 - 发如雪.lrc」都归一化成「周杰伦」
+     * 而互相命中，本地 LRC 串到别的歌。
      */
-    fun looseBase(s: String): String {
-        var t = s.substringBeforeLast('.', s)
-        t = BRACKET_JUNK.replace(t, " ")
-        val dash = t.indexOf(" - ")
-        if (dash > 0) t = t.substring(0, dash)
-        return t.replace(Regex("""\s+"""), " ").trim().lowercase()
-    }
+    fun looseBase(s: String): String = normalizeLrcName(s)
 
     /**
      * 候选 .lrc 文件名与歌曲 base 的匹配等级：
@@ -53,38 +49,56 @@ object LyricMatch {
      * 373：收紧掉原来 `lc.startsWith(lb)` 这种「只要开头沾上就算命中」的宽规则——
      * 「晴天」会被「晴天娃娃」「晴天 - 某歌手 (Live)」之类抢走、甚至把别的歌的 LRC 硬塞过来。
      */
-    fun localLrcMatchLevel(base: String, candidateName: String?): Int {
+    fun localLrcMatchLevel(base: String, candidateName: String?, artist: String = ""): Int {
         val cn = candidateName ?: return 0
         if (!cn.endsWith(".lrc", ignoreCase = true)) return 0
         val cBase = cn.substringBeforeLast('.', cn).trim()
         val b = base.trim()
         if (b.isEmpty()) return 0
         if (cBase.equals(b, ignoreCase = true)) return 2
-        if (isPlausibleLrcNameMatch(b, cn)) return 1
+        if (isPlausibleLrcNameMatch(b, cn, artist)) return 1
         return 0
     }
 
-    /** 373：文件名归一化（去扩展名、去括号内标签、去「 - 歌手」后缀、空白压缩、小写）。 */
+    /** 380：文件名归一化（去扩展名、去括号内标签、空白压缩、小写）——保留 ` - ` 两段，绝不截断。 */
     fun normalizeLrcName(s: String): String {
         var t = s.substringBeforeLast('.', s).trim()
         t = BRACKET_JUNK.replace(t, " ")
-        val dash = t.indexOf(" - ")
-        if (dash > 0) t = t.substring(0, dash)
         return t.replace(Regex("""\s+"""), " ").trim().lowercase()
     }
 
+    private val DASH_SPLIT = Regex("""\s*[-–—]\s+|\s+[-–—]\s*""")
+
+    private fun dashParts(s: String): List<String> =
+        normalizeLrcName(s).split(DASH_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+
     /**
-     * 373：收紧后的本地 .lrc 名字匹配（[lyricRepo] 的 sibling / tree 候选筛选都用它）。
+     * 380：收紧后的本地 .lrc 名字匹配（[LyricRepository] 的 sibling / tree 候选筛选都用它）。
      * 规则：去扩展名/去括号内歌手或画质标签/归一化空白大小写后，
-     *  - 与歌曲标题一致 → true；
-     *  - 或一方包含另一方，且 较短者长度 ≥ 较长者的 0.75 且长度差 ≤ 4 → true；
-     *  - 其余一律 false（只有一两个字碰巧包含的也拒绝）。
+     *  - 与歌曲完整文件名一致 → true；
+     *  - 或完整文件名一方包含另一方，且 较短者长度 ≥ 较长者的 0.75 且长度差 ≤ 4 → true；
+     *  - 或只有一方是「歌手 - 歌名」两段、另一方是单段歌名，单段恰好等于其中一段且不是歌手名 → true；
+     *  - 两边都是两段时必须完整匹配，禁止只凭歌手段相同就命中（发如雪的 LRC 串给晴天）。
      */
-    fun isPlausibleLrcNameMatch(trackTitle: String, lrcFileName: String): Boolean {
+    fun isPlausibleLrcNameMatch(trackTitle: String, lrcFileName: String, artist: String = ""): Boolean {
         val a = normalizeLrcName(trackTitle)
         val b = normalizeLrcName(lrcFileName)
         if (a.isEmpty() || b.isEmpty()) return false
         if (a == b) return true
+        if (plausibleContain(a, b)) return true
+        val art = normalizeLrcName(artist)
+        val pa = dashParts(trackTitle)
+        val pb = dashParts(lrcFileName)
+        if (pa.size == 1 && pb.size > 1) {
+            if (pb.any { it == pa[0] && (art.isEmpty() || it != art) }) return true
+        }
+        if (pb.size == 1 && pa.size > 1) {
+            if (pa.any { it == pb[0] && (art.isEmpty() || it != art) }) return true
+        }
+        return false
+    }
+
+    private fun plausibleContain(a: String, b: String): Boolean {
         val shorter = minOf(a.length, b.length)
         val longer = maxOf(a.length, b.length)
         if (longer - shorter > 4) return false

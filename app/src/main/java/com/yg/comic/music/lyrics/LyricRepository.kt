@@ -23,6 +23,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Response
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -65,12 +66,17 @@ class LyricRepository(private val context: Context) {
         trackUri: String,
         folderUri: String?,
     ): Result = withContext(Dispatchers.IO) {
-        val key = trackUri.hashCode().toString()
+        // 380：缓存 key 改为 trackUri 的 SHA-256，并写入 trackUri/标题/歌手校验；
+        // 不再沿用 379 及之前的 hashCode 文件（旧缓存可能因本地 LRC 串歌被污染）。
+        val key = cacheKey(trackUri)
         val tried = ArrayList<String>()
 
         // 0) 本地 .lrc 永远优先（不读网络缓存、不发网络请求）
-        val local = runCatching { findLocalLrc(trackUri, folderUri, artist) }.getOrElse { e ->
-            if (e is CancellationException) throw e
+        val local = try {
+            findLocalLrc(trackUri, folderUri, artist)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             LocalLookupResult(null, "local_err:${e.javaClass.simpleName}")
         }
         local.text?.let { text ->
@@ -83,51 +89,50 @@ class LyricRepository(private val context: Context) {
             tried.add("local_empty")
         } ?: tried.add(local.how)
 
-        // 1) 网络缓存（只对网络来源生效；本地命中不走到这）
+        // 1) 网络缓存（只对网络来源生效；本地命中不走到这；旧格式/曲目身份不符直接丢弃）
         synchronized(mem) { mem[key] }?.let { d ->
-            if (d.source == LyricSourceKind.LOCAL_LRC) return@withContext Result(d, tried + "mem")
             return@withContext Result(d, tried + "mem")
         }
-        diskGet(key)?.let { d ->
+        diskGet(key, trackUri)?.let { d ->
             synchronized(mem) { mem[key] = d }
             return@withContext Result(d, tried + "disk")
         }
 
         // 2) AMLL
-        runCatching { fetchAmll(title, artist, durationMs) }.getOrNull()?.let { ttml ->
+        netTry { fetchAmll(title, artist, durationMs) }?.let { ttml ->
             val lines = LyricParser.fixLastLineEnd(LyricParser.parseTtml(ttml), durationMs)
             if (lines.isNotEmpty()) {
                 val doc = LyricDocument(lines, LyricSourceKind.AMLL)
-                save(key, doc)
+                save(key, doc, trackUri, title, artist)
                 return@withContext Result(doc, tried + "amll")
             }
         }
         tried.add("amll")
 
         // 3) 网易
-        runCatching { fetchNetease(title, artist, durationMs) }.getOrNull()?.let { (yrc, lrc) ->
+        netTry { fetchNetease(title, artist, durationMs) }?.let { (yrc, lrc) ->
             val yLines = if (yrc.isNullOrBlank()) emptyList() else LyricParser.fixLastLineEnd(LyricParser.parseYrc(yrc), durationMs)
             if (yLines.isNotEmpty()) {
                 val doc = LyricDocument(yLines, LyricSourceKind.NETEASE_YRC)
-                save(key, doc)
+                save(key, doc, trackUri, title, artist)
                 return@withContext Result(doc, tried + "netease_yrc")
             }
             val lLines = if (lrc.isNullOrBlank()) emptyList() else LyricParser.fixLastLineEnd(LyricParser.parseLrc(lrc), durationMs)
             if (lLines.isNotEmpty()) {
                 val doc = LyricDocument(lLines, LyricSourceKind.NETEASE_LRC)
-                save(key, doc)
+                save(key, doc, trackUri, title, artist)
                 return@withContext Result(doc, tried + "netease_lrc")
             }
         }
         tried.add("netease")
 
         // 4) 酷狗 KRC，失败走 lrc
-        runCatching { fetchKugou(title, artist, durationMs) }.getOrNull()?.let { (krcPlain, lrcText) ->
+        netTry { fetchKugou(title, artist, durationMs) }?.let { (krcPlain, lrcText) ->
             if (!krcPlain.isNullOrBlank()) {
                 val kLines = LyricParser.fixLastLineEnd(LyricParser.parseKrc(krcPlain), durationMs)
                 if (kLines.isNotEmpty()) {
                     val doc = LyricDocument(kLines, LyricSourceKind.KUGOU_KRC)
-                    save(key, doc)
+                    save(key, doc, trackUri, title, artist)
                     return@withContext Result(doc, tried + "kugou_krc")
                 }
             }
@@ -135,7 +140,7 @@ class LyricRepository(private val context: Context) {
                 val lLines = LyricParser.fixLastLineEnd(LyricParser.parseLrc(lrcText), durationMs)
                 if (lLines.isNotEmpty()) {
                     val doc = LyricDocument(lLines, LyricSourceKind.KUGOU_LRC)
-                    save(key, doc)
+                    save(key, doc, trackUri, title, artist)
                     return@withContext Result(doc, tried + "kugou_lrc")
                 }
             }
@@ -144,6 +149,21 @@ class LyricRepository(private val context: Context) {
 
         Result(null, tried)
     }
+
+    /** 380：吞异常但不吞协程取消，避免快速切歌时旧请求继续跑完覆盖新歌。 */
+    private suspend fun <T> netTry(block: suspend () -> T?): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun cacheKey(trackUri: String): String = runCatching {
+        MessageDigest.getInstance("SHA-256")
+            .digest(trackUri.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }.getOrElse { trackUri.hashCode().toString() }
 
     private fun parseLocal(text: String): List<LyricLine> {
         return if (text.contains("<tt")) LyricParser.parseTtml(text)
@@ -248,7 +268,7 @@ class LyricRepository(private val context: Context) {
         var bestArtist = false
         for (f in files) {
             if (!f.isFile) continue
-            val lvl = LyricMatch.localLrcMatchLevel(base, f.name)
+            val lvl = LyricMatch.localLrcMatchLevel(base, f.name, artist)
             val am = artistMatches(f.name, artist)
             // level 高者优先；同级时 artist 命中者优先
             if (lvl > bestLevel || (lvl == bestLevel && lvl > 0 && am && !bestArtist)) {
@@ -277,7 +297,7 @@ class LyricRepository(private val context: Context) {
                 if (f.isDirectory) {
                     if (depth + 1 < 4) queue.add(f to depth + 1)
                 } else if (f.isFile) {
-                    val lvl = LyricMatch.localLrcMatchLevel(base, f.name)
+                    val lvl = LyricMatch.localLrcMatchLevel(base, f.name, artist)
                     if (lvl == 2) return f
                     if (lvl == 1) {
                         val am = artistMatches(f.name, artist)
@@ -458,11 +478,14 @@ class LyricRepository(private val context: Context) {
         return File(dir, "$key.json")
     }
 
-    private fun diskGet(key: String): LyricDocument? {
+    private fun diskGet(key: String, trackUri: String): LyricDocument? {
         val f = cacheFile(key)
         if (!f.exists()) return null
         return runCatching {
             val o = json.parseToJsonElement(f.readText()).jsonObject
+            // 380：缓存必须带同一条 trackUri，旧文件（无此字段）或撞 key 的其它曲目都丢弃。
+            val cachedUri = o["trackUri"]?.jsonPrimitive?.contentOrNull ?: return null
+            if (cachedUri != trackUri) return null
             val src = LyricSourceKind.entries.firstOrNull { it.name == o["source"]?.jsonPrimitive?.contentOrNull } ?: return null
             val lines = ArrayList<LyricLine>()
             for (e in (o["lines"] as? JsonArray) ?: return null) {
@@ -486,7 +509,7 @@ class LyricRepository(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun save(key: String, doc: LyricDocument) {
+    private fun save(key: String, doc: LyricDocument, trackUri: String, title: String, artist: String) {
         synchronized(mem) { mem[key] = doc }
         runCatching {
             val linesJson = buildString {
@@ -508,7 +531,10 @@ class LyricRepository(private val context: Context) {
                 }
                 append("]")
             }
-            cacheFile(key).writeText("{\"source\":\"${doc.source.name}\",\"lines\":$linesJson}")
+            cacheFile(key).writeText(
+                "{\"trackUri\":${JsonPrimitive(trackUri)},\"title\":${JsonPrimitive(title)}," +
+                    "\"artist\":${JsonPrimitive(artist)},\"source\":\"${doc.source.name}\",\"lines\":$linesJson}"
+            )
         }
     }
 
