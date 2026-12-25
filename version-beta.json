@@ -1,8 +1,8 @@
 {
   "size": 41890230,
-  "version": "0.1.378",
-  "code": 378,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.378/YGComic-0.1.378-release.apk",
-  "sha256": "12be34a5cb8c88c21f0c5e72e2ea2aae3cf8c48ae625a5a0254996f0ad68749f",
-  "notes": "# YGComic 0.1.378\n\n- 修复进入播放页硬切：右下角圆形封面按钮与迷你播放器进入播放页改为 420ms 圆形放大 + 淡入转场，从按钮位置展开；退出对称收回，底栏转场期间不再盖住播放页。筛选面板打开时点击圆钮不再被吞。\n- 修复「流光」只有歌词没有星河粒子：星河节点移出会被经典歌词隐藏的分组，无歌词 / 歌词加载中 / 经典歌词激活时都保持可见；WebGL 初始化失败或上下文丢失时降级为原生 Canvas 星河粒子，暂停时停帧且粒子保持可见。\n- 保留 377 的 onError 语义与 LiuguangStagePolicy 暂停停更策略。\n- 单测 385 项全通过；签名与 0.1.377 一致。"
+  "version": "0.1.379",
+  "code": 379,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.379/YGComic-0.1.379-release.apk",
+  "sha256": "8f591e318b2783ac18ab5c0aabb5342147c4c03ea88ffc5cbe7f128d4f87483f",
+  "notes": "# YGComic 0.1.379\n\n- 修复「流光」星河粒子在真 WebView / WebGL 下仍然完全不显示：Three.js r128 的渲染器会跳过缺少 `position` 属性的 BufferGeometry，原版纯着色器粒子因此从未提交绘制（`renderer.info.render.calls = 0`）。现补零值 `position` 占位属性，真实无头 Edge（SwiftShader WebGL）验证 `calls = 1`、竖屏/横屏均绘制 336 颗星点。\n- 竖屏 / 窄屏按相机可见范围自适应星河宽度（原版桌面宽度在手机上会超出视野被裁掉），并提高粒子点径与暗底可见透明度下限，保证手机竖屏铺开成星河且不遮挡歌词。\n- 保留 0.1.378 的播放页圆形转场修复、WebGL 失败原生 Canvas 星河降级、暂停停帧策略与 `onError` 语义。\n- 验证：Node 流光 harness 通过（占位 position 属性、竖屏宽高自适应、透明度与点径下限）；真实无头 Edge WebGL 竖屏 400×869@3x 与横屏 869×400@3x 均见清晰星河粒子；全量单测 385 项通过；签名证书与 0.1.377/0.1.378 一致。"
 }
