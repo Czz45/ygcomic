@@ -1,8 +1,8 @@
 {
-  "size": 38928083,
-  "version": "0.1.373",
-  "code": 373,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.373/YGComic-0.1.373-release.apk",
-  "sha256": "1be6678541f636ab7ae06ab6e8eeb6f955c0d3f0d0b8a8da21fd1ec159690209",
-  "notes": "0.1.373 测试版：歌词对齐修复——扫光按真实字宽定位、普通 LRC 扫光时长收敛、时钟防回跳、新增歌词校时（±10 秒持久化）、本地歌词匹配收紧。\n"
+  "size": 38993619,
+  "version": "0.1.374",
+  "code": 374,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.374/YGComic-0.1.374-release.apk",
+  "sha256": "6fafc76af9b36c71851fd5bfe1347ff0245c3dbed14f11a2771a34170a08c4fd",
+  "notes": "## 0.1.374（测试版）\n\n- 底栏保留原 4 个 tab（首页/资源库/音乐/设置），右下角新增独立圆形封面音乐按钮：复用舞台封面，显示当前播放歌曲专辑封面，播放中带角标，点击进入音乐播放页\n- 歌词防串歌：加载结果按 trackUri 绑定，切歌瞬间旧歌词立即失效，消除 CRT 等舞台残影\n- CRT 叠字修复：主屏字形每像素区域只画一份，去掉旧版 Stroke+绿底+亮芯三层叠画\n- CANDY 糖果飞行舞台与专属便捷设置（SharedPreferences 持久化，实时生效）\n- 合入 Mineradio「流光」舞台 + 星河粒子背景（逐词流光 + 随机机位）\n- 单测 377 项全通过，签名与 373 一致\n"
 }
