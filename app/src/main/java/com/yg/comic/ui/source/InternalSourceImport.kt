@@ -49,13 +49,13 @@ internal suspend fun importInternalSourcePacks(
         }
         coveredSubscriptions += subscription
         val extensions = if (pack == InternalSourcePack.MIHON) MihonExtensionManager.loadBuiltin(store) else null
-        val rules = if (extensions != null) {
+        val rules = (if (extensions != null) {
             extensions.handles.map { MihonExtensionManager.sourceJson(it) }
         } else {
             store.open(pack.assets.single()).bufferedReader().use {
                 SourceJsonUtil.splitToObjects(it.readText())
             }
-        }
+        }).filterNot { shouldSkipPackRule(pack, it) }
         val incoming = rules.mapNotNull { rule ->
             val parsed = SourceRepository.parse(rule)
             if (!parsed.ok) return@mapNotNull null
@@ -108,6 +108,20 @@ internal suspend fun purgePluginManagedSources(repo: BookRepository): Int {
     if (ids.isEmpty()) return 0
     repo.syncBookSourcesManaged(inserts = emptyList(), updates = emptyList(), deleteIds = ids)
     return ids.size
+}
+
+/**
+ * 内置包中与宿主原生 Provider 重复、且在当前引擎里解析异常的旧规则源直接跳过。
+ * 典型：premium_sources.json 里也有一条同名「番茄小说」（Legado JS 规则源，无 provider），
+ * 与本体 fanqie_sources.json 的 provider:"fanqie" 源同 URL；旧规则在 Rust/JS 引擎里解析失败后
+ * 会把整段搜索响应 JSON 当成一本书返回，所以导入内置包时不再收它，并借 planInternalSync 清掉旧行。
+ * 只跳过内置包规则，用户自己导入的规则源不受影响。
+ */
+internal fun shouldSkipPackRule(pack: InternalSourcePack, rule: String): Boolean {
+    if (pack != InternalSourcePack.PREMIUM) return false
+    if (Regex("\"provider\"\\s*:\\s*\"[^\"]+\"").containsMatchIn(rule)) return false
+    val url = Regex("\"bookSourceUrl\"\\s*:\\s*\"([^\"]*)\"").find(rule)?.groupValues?.getOrNull(1).orEmpty()
+    return url.contains("fanqienovel.com", ignoreCase = true)
 }
 
 /** 与 BookSourceViewModel.parseSourceType 相同的兼容逻辑（数字或中文名）。 */

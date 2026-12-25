@@ -20,6 +20,9 @@ import com.yg.comic.source.SourceOrigin
 import com.yg.comic.source.SourceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
@@ -116,12 +119,26 @@ class SearchViewModel(
     private val _history = MutableStateFlow<List<String>>(emptyList())
     val history: StateFlow<List<String>> = _history.asStateFlow()
 
+    /** 番茄源还有更多分页可继续加载（滚动到底自动/手动加载下一批 10 条）。 */
+    private val _fanqieHasMore = MutableStateFlow(false)
+    val fanqieHasMore: StateFlow<Boolean> = _fanqieHasMore.asStateFlow()
+
+    private val _fanqieLoadingMore = MutableStateFlow(false)
+    val fanqieLoadingMore: StateFlow<Boolean> = _fanqieLoadingMore.asStateFlow()
+
     private val prefs = repo.appContext.getSharedPreferences(PREFS_SEARCH_STATE, Context.MODE_PRIVATE)
 
     private val lastResultKey = if (sourceTypeFilter == 0) "${KEY_LAST_RESULT}_legado_novel" else KEY_LAST_RESULT
     private val cacheSignatureKey = if (sourceTypeFilter == 0) "${KEY_CACHE_SIGNATURE}_legado_novel" else KEY_CACHE_SIGNATURE
 
     private var job: Job? = null
+
+    /** 结果写锁：流式搜索逐源追加与番茄「加载更多」共用，避免并发覆盖。 */
+    private val resultLock = Mutex()
+    private var searchToken = 0
+    private var activeKeyword = ""
+    private var fanqieSource: BookSourceEntity? = null
+    private var fanqieNextPage = 1
 
     /**
      * 已从首页搜索框的 initialKey 自动搜过的词。
@@ -150,6 +167,8 @@ class SearchViewModel(
         val results: List<SourcedBook>,
         val sourceSignature: String,
         val timeMs: Long,
+        val fanqieNextPage: Int = 1,
+        val fanqieHasMore: Boolean = false,
     )
     private val searchCache = LinkedHashMap<String, SearchCacheEntry>()
     /** 书源签名：启用的源 id 有序拼接；书源增删/启停后签名变化，缓存自动失效。 */
@@ -160,6 +179,10 @@ class SearchViewModel(
         private const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 分钟
         private const val CACHE_MAX = 40 // 最多缓存 40 个关键词
         private const val HISTORY_MAX = 12 // 最多记住 12 个历史搜索词
+
+        /** 番茄搜索接口 page_count 固定 10；首次并发抓 3 页，后续滚动到底再逐页加载。 */
+        private const val FANQIE_PAGE_SIZE = 10
+        private const val FANQIE_INITIAL_PAGES = 3
     }
 
     init {
@@ -217,7 +240,10 @@ class SearchViewModel(
                 val origins = if (sourceTypeFilter == 0) p.origins.filter { byId[it.sourceId]?.matchesSearchContent(0) == true } else p.origins
                 SourcedBook(p.book, src, origins)
             }
-            if (restored.isNotEmpty()) _results.value = restored
+            if (restored.isNotEmpty()) {
+                // 旧版本持久化缓存里可能还留着规则源解析失败产生的 JSON 坏卡片，恢复时一并剔除。
+                _results.value = restored.filterNot { isBrokenSearchBook(it.book) }
+            }
         } catch (_: Exception) { }
     }
 
@@ -279,8 +305,11 @@ class SearchViewModel(
     fun clearMessage() { _message.value = "" }
 
     fun cancel() {
+        searchToken += 1
         job?.cancel()
         _searching.value = false
+        _fanqieLoadingMore.value = false
+        _fanqieHasMore.value = false
     }
 
     /**
@@ -292,6 +321,12 @@ class SearchViewModel(
         // 持久化：记住本次搜索词 + 历史，供进详情返回/重启后回填，不因页面重建清空。
         _savedKeyword.value = kw
         rememberKeyword(kw)
+        searchToken += 1
+        val myToken = searchToken
+        activeKeyword = kw
+        _fanqieLoadingMore.value = false
+        _fanqieHasMore.value = false
+        fanqieNextPage = 1
         // 命中缓存：同一关键词 + 启用书源集合未变 + TTL 内，直接回填结果，不重新发网络请求。
         searchCache[kw]?.let { c ->
             if (c.sourceSignature == cacheSignature &&
@@ -302,6 +337,9 @@ class SearchViewModel(
                 _progress.value = c.results.size to c.results.size
                 _message.value = ""
                 _searching.value = false
+                fanqieSource = sources.value.firstOrNull { it.enabled && isFanqieNativeSource(it) }
+                fanqieNextPage = c.fanqieNextPage
+                _fanqieHasMore.value = c.fanqieHasMore && fanqieSource != null
                 saveLastResult(kw, c.results)
                 return
             }
@@ -310,6 +348,8 @@ class SearchViewModel(
         job = viewModelScope.launch {
             _searching.value = true
             _results.value = emptyList()
+            _fanqieLoadingMore.value = false
+            _fanqieHasMore.value = false
             _message.value = ""
             // 智能排序：先按网站检测结果分层，层内再按健康度权重排。
             // 分层顺序：已测通(ok) → 存疑(suspect) → 未检测(无记录) → 不通(bad，最后)。
@@ -340,7 +380,7 @@ class SearchViewModel(
             }
             // 智能排序总开关：关闭时保持书源原始顺序，不做网络分层与健康度排序。
             val autoSort = settings.autoSortEnabled.first()
-            val enabled = if (autoSort) {
+            val sortedByHealth = if (autoSort) {
                 enabledSources.sortedWith(
                     compareBy<BookSourceEntity> { netTier(it.id) }
                         .thenByDescending { health.score(it.id, groupAvg[groupKeyOf(it.groupName)]) }
@@ -348,6 +388,9 @@ class SearchViewModel(
             } else {
                 enabledSources
             }
+            // 番茄优先：不管智能排序怎么排，原生番茄源始终第一个拿去搜，结果也能最早流式出现。
+            val enabled = sortedByHealth.sortedBy { if (isFanqieNativeSource(it)) 0 else 1 }
+            fanqieSource = enabled.firstOrNull { isFanqieNativeSource(it) }
             if (enabled.isEmpty()) {
                 _message.value = "还没有启用的书源，请先到书源页添加"
                 _searching.value = false
@@ -357,7 +400,7 @@ class SearchViewModel(
             // 照 legado：固定并发上限（SearchModel 线程数 min(16,9)）——同时只跑 12 个源的网络请求，
             // 避免 900 源一次性 launch 导致协程/连接爆炸卡顿；单源 30s 超时（legado withTimeout(30000)）。
             val semaphore = Semaphore(12)
-            val lock = Mutex()
+            val lock = resultLock
             var done = 0
             val hitIds = ArrayList<Long>()
             // 用于判定"整体网络故障"：一轮里若大量源同时网络失败且零命中，多半是本机没开 VPN/断网，
@@ -373,8 +416,18 @@ class SearchViewModel(
                         // runCatching 必须在 withTimeout 外层：JNI 同步调用超时抛的
                         // TimeoutCancellationException 若在内层 runCatching 之外逃逸，
                         // 会取消整个父协程，导致后面的 recordSearchStats 永不执行（权重全 0）。
+                        var fanqieBatch: FanqieInitialBatch? = null
                         val res = runCatching {
-                            withTimeout(30_000L) { SourceRepository.search(src.json, kw, 1) }
+                            withTimeout(30_000L) {
+                                if (isFanqieNativeSource(src)) {
+                                    // 番茄接口单页固定 10 条：首屏并发拉 3 页（30 条），后续滚动再续页。
+                                    val batch = fetchFanqieInitial(src, kw)
+                                    fanqieBatch = batch
+                                    Result.success(batch.books)
+                                } else {
+                                    SourceRepository.search(src.json, kw, 1)
+                                }
+                            }
                         }
                         val latency = System.currentTimeMillis() - t0
                         val diagnosticError = res.exceptionOrNull() ?: res.getOrNull()?.exceptionOrNull()
@@ -391,7 +444,7 @@ class SearchViewModel(
                                 author = repo.purifyTitle(b.author, src.name),
                                 intro = repo.purifyTitle(b.intro, src.name),
                             )
-                        }
+                        }.filterNot { isBrokenSearchBook(it) }
                         when {
                             res.isFailure || res.getOrNull()?.isFailure == true -> {
                                 // 失败分档：连不通/超时（多为没开 VPN）轻罚且自愈；限流中罚；源站失效重罚熔断。
@@ -425,6 +478,10 @@ class SearchViewModel(
                             }
                         }
                         lock.withLock {
+                            fanqieBatch?.let {
+                                fanqieNextPage = it.nextPage
+                                _fanqieHasMore.value = it.hasMore && books.isNotEmpty()
+                            }
                             done += 1
                             _progress.value = done to enabled.size
                         }
@@ -434,6 +491,7 @@ class SearchViewModel(
             // 子 job 超时/异常时 join() 会重抛，必须逐个容错，否则父协程在此中断、
             // recordSearchStats 永不执行（权重全 0）。
             jobs.forEach { runCatching { it.join() } }
+            if (searchToken != myToken) return@launch
             // 全局网络故障判定：零命中且网络类失败占多数（多于源站失败）→ 判为本机没开 VPN/断网，
             // 期间网络惩罚减免、境外源不被熔断沉底；只要有一源命中就立即解除、全部自愈。
             health.setNetworkDown(
@@ -445,7 +503,13 @@ class SearchViewModel(
                 _message.value = "没有搜到结果"
             } else {
                 // 写缓存：非空结果 + 当前书源签名 + 时间戳；超出上限淘汰最早条目（LRU）。
-                searchCache[kw] = SearchCacheEntry(_results.value, cacheSignature, System.currentTimeMillis())
+                searchCache[kw] = SearchCacheEntry(
+                    results = _results.value,
+                    sourceSignature = cacheSignature,
+                    timeMs = System.currentTimeMillis(),
+                    fanqieNextPage = fanqieNextPage,
+                    fanqieHasMore = _fanqieHasMore.value,
+                )
                 while (searchCache.size > CACHE_MAX) {
                     val oldest = searchCache.keys.firstOrNull() ?: break
                     searchCache.remove(oldest)
@@ -463,6 +527,74 @@ class SearchViewModel(
      * 档间按档位顺序排列；同档内同名同作者的书合并 origins，并按来源数降序（来源越多越靠前）。
      * other 档里完全不沾关键词的书丢弃（对应阅读 precision 的兜底）。
      */
+    /**
+     * 番茄首屏批量：第 1 页 + 并发第 2..N 页，避免只拿到接口单页固定 10 条。
+     * 若某页不足 10 条说明已经到底，后续不再显示「加载更多」。
+     */
+    private data class FanqieInitialBatch(
+        val books: List<SearchBook>,
+        val nextPage: Int,
+        val hasMore: Boolean,
+    )
+
+    private suspend fun fetchFanqieInitial(src: BookSourceEntity, kw: String): FanqieInitialBatch = coroutineScope {
+        val first = async(Dispatchers.IO) { SourceRepository.search(src.json, kw, 1) }.await().getOrThrow()
+        val distinctKey = { b: SearchBook -> b.bookUrl.ifBlank { b.name + "|" + b.author } }
+        if (first.size < FANQIE_PAGE_SIZE) {
+            return@coroutineScope FanqieInitialBatch(first.distinctBy(distinctKey), 2, false)
+        }
+        val rest = (2..FANQIE_INITIAL_PAGES).map { p ->
+            async(Dispatchers.IO) {
+                runCatching { SourceRepository.search(src.json, kw, p).getOrNull().orEmpty() }.getOrDefault(emptyList())
+            }
+        }.awaitAll()
+        val all = (listOf(first) + rest).flatten().distinctBy(distinctKey)
+        FanqieInitialBatch(all, FANQIE_INITIAL_PAGES + 1, rest.all { it.size >= FANQIE_PAGE_SIZE })
+    }
+
+    /** 番茄结果到达列表底部时再拉下一页（每页 10 条），一直可续到接口上限。 */
+    fun loadMoreFanqie() {
+        val src = fanqieSource ?: return
+        if (_searching.value || _fanqieLoadingMore.value || !_fanqieHasMore.value) return
+        val kw = activeKeyword
+        val token = searchToken
+        val page = fanqieNextPage
+        _fanqieLoadingMore.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = runCatching {
+                    withTimeout(30_000L) { SourceRepository.search(src.json, kw, page) }
+                }
+                val books = res.getOrNull()?.getOrNull().orEmpty().map { b ->
+                    b.copy(
+                        name = repo.purifyTitle(b.name, src.name),
+                        author = repo.purifyTitle(b.author, src.name),
+                        intro = repo.purifyTitle(b.intro, src.name),
+                    )
+                }.filterNot { isBrokenSearchBook(it) }
+                resultLock.withLock {
+                    if (searchToken != token || activeKeyword != kw) return@withLock
+                    fanqieNextPage = page + 1
+                    _fanqieHasMore.value = books.size >= FANQIE_PAGE_SIZE
+                    if (books.isNotEmpty()) {
+                        _results.value = aggregate(_results.value + books.map { SourcedBook(it, src) }, kw)
+                        runCatching { repo.recordStatLive(src.id, true) }
+                        searchCache[kw]?.let { c ->
+                            searchCache[kw] = c.copy(
+                                results = _results.value,
+                                timeMs = System.currentTimeMillis(),
+                                fanqieNextPage = fanqieNextPage,
+                                fanqieHasMore = _fanqieHasMore.value,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (searchToken == token) _fanqieLoadingMore.value = false
+            }
+        }
+    }
+
     /**
      * 聚合委托给 shared（com.yg.comic.shared.SearchAggregator），Android 端只做 DTO 薄映射。
      * shared 用轻量 DTO 不依赖 app 模型；这里按 (sourceId, bookUrl) 反查原始 SourcedBook，
@@ -485,6 +617,7 @@ class SearchViewModel(
                     AggOrigin(o.sourceId, o.sourceJson, o.sourceName, o.bookUrl, o.tocUrl, sb.book.coverUrl)
                 },
                 coverUrl = sb.book.coverUrl,
+                preferred = isFanqieNativeSource(sb.source),
             )
         }
         val outputs = SearchAggregator.aggregate(inputs, kw)
@@ -571,6 +704,22 @@ class SearchViewModel(
             }
         }
     }
+}
+
+/** 原生番茄 Provider 源（带 provider:"fanqie"，或内置番茄订阅）：排序和结果都优先。 */
+internal fun isFanqieNativeSource(src: BookSourceEntity): Boolean {
+    if (src.originType == com.yg.comic.data.ORIGIN_FANQIE) return true
+    val compact = src.json.replace(Regex("\\s+"), "")
+    return compact.contains("\"provider\":\"fanqie\"")
+}
+
+/** 规则源解析失败时会把整段响应 JSON 塞进书名（如 {"code":0,"data":{...}}），直接丢弃不进列表。 */
+internal fun isBrokenSearchBook(b: SearchBook): Boolean {
+    val n = b.name.trim()
+    if (n.isEmpty()) return true
+    if (n.startsWith("{") || n.startsWith("[")) return true
+    if (n.contains("\"search_book_data_list\"") || n.contains("\"code\":0")) return true
+    return false
 }
 
 internal fun BookSourceEntity.matchesSearchContent(type: Int): Boolean =

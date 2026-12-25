@@ -16,6 +16,8 @@ data class AggBookIn(
     val bookUrl: String,
     val origins: List<AggOrigin>,
     val coverUrl: String = "",
+    /** 优先来源（如番茄）：同相关度档位内优先展示/排序。 */
+    val preferred: Boolean = false,
 )
 
 /** 来源（换源用）。 */
@@ -42,15 +44,21 @@ data class AggBookOut(
 )
 
 object SearchAggregator {
-    private data class Bucket(val rank: Int, val score: Int, val book: AggBookIn)
-    private data class Group(val rank: Int, val originCount: Int, val book: AggBookOut)
+    private data class Bucket(val rank: Int, val score: Int, val book: AggBookIn, val preferred: Boolean)
+    private data class Group(
+        val rank: Int,
+        val originCount: Int,
+        val preferred: Boolean,
+        val score: Int,
+        val book: AggBookOut,
+    )
 
     /**
      * 聚合：rank 0=书名/作者全等关键词，1=分类含，2=书名/作者含，3=其它（且相关性<=0丢弃）。
      * 先按 (归一书名, 归一作者) 分组；空作者并入同名最优作者组；
-     * 每组取 rank 最小的 top 中 score 最高者为展示书，作者空则补组内非空作者；
+     * 每组取 rank 最小的 top 中优先来源（番茄）或 score 最高者为展示书，作者空则补组内非空作者；
      * 来源去重合并（已带 tocUrl 的不被空 tocUrl 覆盖）；
-     * 最终按 rank 升序、来源数降序排列。
+     * 最终按 rank 升序、优先来源在前、来源数降序、相关度降序排列。
      */
     fun aggregate(merged: List<AggBookIn>, kw: String): List<AggBookOut> {
         val buckets = ArrayList<Bucket>()
@@ -66,7 +74,7 @@ object SearchAggregator {
                 else -> 3
             }
             if (rank == 3 && score <= 0) continue
-            buckets.add(Bucket(rank, score, sb))
+            buckets.add(Bucket(rank, score, sb, sb.preferred))
         }
 
         // 阶段1：按 (归一书名, 归一作者) 精确分组
@@ -96,7 +104,9 @@ object SearchAggregator {
         val grouped = groups.values.mapNotNull { group ->
             val bestRank = group.minOf { it.rank }
             val top = group.filter { it.rank == bestRank }
-            val best = top.maxByOrNull { it.score } ?: return@mapNotNull null
+            val best = top.sortedWith(
+                compareByDescending<Bucket> { it.preferred }.thenByDescending { it.score }
+            ).firstOrNull() ?: return@mapNotNull null
             // 展示书作者空则补组内第一个非空作者
             val displayAuthor = if (best.book.author.trim().isEmpty()) {
                 group.firstNotNullOfOrNull { it.book.author.trim().takeIf { a -> a.isNotEmpty() } } ?: ""
@@ -127,7 +137,7 @@ object SearchAggregator {
                     if (better) all[k] = o
                 }
             }
-            Group(bestRank, all.size, AggBookOut(
+            Group(bestRank, all.size, group.any { it.preferred }, best.score, AggBookOut(
                 name = displaySb.name,
                 author = displaySb.author,
                 kind = displaySb.kind,
@@ -141,7 +151,12 @@ object SearchAggregator {
         }
 
         return grouped
-            .sortedWith(compareBy<Group> { it.rank }.thenByDescending { it.originCount })
+            .sortedWith(
+                compareBy<Group> { it.rank }
+                    .thenBy { if (it.preferred) 0 else 1 }
+                    .thenByDescending { it.originCount }
+                    .thenByDescending { it.score }
+            )
             .map { it.book }
     }
 
@@ -155,3 +170,4 @@ object SearchAggregator {
             coverUrl = sb.coverUrl,
         )
 }
+
