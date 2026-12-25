@@ -1,8 +1,8 @@
 {
   "size": 47041609,
-  "version": "0.1.385",
-  "code": 385,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.385/YGComic-0.1.385-release.apk",
-  "sha256": "69b63cf78bb08c4ce9b54c28fc771a462a40910b9965003604a7f34b34cc9077",
-  "notes": "# YGComic 0.1.385\n\n- 修复「搜索页搜不到首页番茄源」：\n  - 根因：安装源插件时，同步逻辑只从插件 APK 和本体同步了插件包 + 社区精选，漏掉了本体自有的 `fanqie_sources.json`、`fanqie_audio_sources.json`、`qimao_sources.json`。首页番茄推荐是 App 直连 Provider 拉取不依赖书源表，所以能显示；搜索页只搜索数据库里启用的书源，番茄源从未入库，因此搜不到。\n  - 修复：不管装没装源插件，社区精选、番茄小说、番茄听书、七猫小说这几个本体自有源包都会在启动同步时从 App 内置 assets 增量导入；源插件卸载/失效清理时也不会再误删这几个本体源。\n  - 更新后首次启动会自动把番茄 / 番茄听书 / 七猫补进书源表，直接去搜索页搜即可；已有书源和用户的启停状态会保留。\n- 验证：JVM 单测 389 项全部通过（新增插件同步与内置源清理回归测试）；Release 构建成功；APK 已确认打包 `fanqie_sources.json` / `fanqie_audio_sources.json` / `qimao_sources.json`。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.384。尚未做 Android 真机实测。"
+  "version": "0.1.386",
+  "code": 386,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.386/YGComic-0.1.386-release.apk",
+  "sha256": "730ec71a774617976856c101ce3d637eec9236527f0af00212da08a4515ea3f7",
+  "notes": "# YGComic 0.1.386\n\n- 修复小说阅读时正文第一段被误删：\n  - 原来阅读器会把开头的章节标题和第一段正文合并成一段，再按“首段包含标题”把整段删掉，导致第一段跟着消失；标题以问号/叹号结尾或首段带缩进时又不会出现，所以看起来时有时无。\n  - 现在改为分段前只剥离开头那一行章节标题，正文第一段完整保留；翻页、上下滚动两种阅读模式都同步修复，页内进度偏移也重新对齐。\n- 验证：新增 4 条针对“标题行 + 首段正文”的回归单测；JVM 单测 393 项全部通过；Release 构建成功。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.385。尚未做 Android 真机实测。"
 }
