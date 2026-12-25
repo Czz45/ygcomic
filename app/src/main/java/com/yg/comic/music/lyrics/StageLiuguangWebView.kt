@@ -21,6 +21,8 @@ package com.yg.comic.music.lyrics
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -38,9 +40,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -48,12 +52,16 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val LIUGUANG_BASE_URL = "https://appassets.androidplatform.net/assets/liuguang/index.html"
 private const val FOLIA_BASE_URL = "https://appassets.androidplatform.net/assets/folia/index.html"
 private const val LIUGUANG_TAG = "LiuguangStage"
+private val FOLIA_BACKGROUND_MODES = setOf("latent", "common", "monet", "nomand", "sora", "url")
 
 /** 把 YGComic 的 LyricLine/LyricWord 映射成原版 16-folia-classic-lyrics.js 与 Folia React 适配层的行数据结构（秒为单位）。 */
 object LiuguangBridgePayload {
@@ -85,7 +93,7 @@ object LiuguangBridgePayload {
 
     fun paletteJson(palette: StagePalette): String =
         "{\"primary\":\"${palette.primary.toHex()}\",\"secondary\":\"${palette.secondary.toHex()}\"," +
-            "\"highlight\":\"#ffffff\",\"glowColor\":\"${palette.glow.toHex()}\"}"
+            "\"highlight\":\"#ffffff\",\"glowColor\":\"${palette.glow.toHex()}\",\"deep\":\"${palette.deep.toHex()}\"}"
 
     /** 生成 JSON 字符串字面量（含引号），也作为 evaluateJavascript 的安全 JS 字符串。 */
     fun quote(value: String): String = buildString {
@@ -128,10 +136,16 @@ private class LiuguangWebViewController(
     private val onReadyState: (Boolean) -> Unit,
     private val onErrorState: (String) -> Unit,
     private val style: String = "classic",
+    backgroundMode: String = "latent",
 ) {
     private var webView: WebView? = null
     private val lyricStyle = style.takeIf { it == "fume" || it == "cadenza" || it == "cappella" || it == "partita" } ?: "classic"
-    private val stageUrl = if (lyricStyle == "classic") LIUGUANG_BASE_URL else "$FOLIA_BASE_URL?style=$lyricStyle"
+    private val resolvedBackgroundMode = backgroundMode.takeIf { it in FOLIA_BACKGROUND_MODES } ?: "latent"
+    private val stageUrl = if (lyricStyle == "classic") {
+        LIUGUANG_BASE_URL
+    } else {
+        "$FOLIA_BASE_URL?style=$lyricStyle&bg=$resolvedBackgroundMode"
+    }
     private val policy = LiuguangStagePolicy(onRuntimeError = onErrorState)
     private val pending = ArrayList<String>()
     /** ready 前也必须保留的最新歌词/调色板/播放状态，避免被 30Hz 进度队列挤掉导致空白。 */
@@ -236,6 +250,9 @@ private class LiuguangWebViewController(
             "trackInfo",
         )
 
+    fun setCover(dataUrl: String) =
+        eval("LiuguangBridge.setCover(${LiuguangBridgePayload.quote(dataUrl)})", "cover")
+
     suspend fun runPositionLoop(onPosition: () -> Unit) = policy.runPositionLoop(onPosition)
 
     fun dispose() {
@@ -269,15 +286,17 @@ fun LiuguangPortStage(
     trackArtist: String = "",
     style: String = "classic",
     styleLabel: String = "流光",
+    backgroundMode: String = "latent",
 ) {
     val idx = curIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
     val readyState = remember { mutableStateOf(false) }
     val errorState = remember { mutableStateOf<String?>(null) }
-    val controller = remember(style) {
+    val controller = remember(style, backgroundMode) {
         LiuguangWebViewController(
             onReadyState = { readyState.value = it },
             onErrorState = { errorState.value = it },
             style = style,
+            backgroundMode = backgroundMode,
         )
     }
     val trackKey = remember(lines, durationMs, trackTitle) {
@@ -285,6 +304,25 @@ fun LiuguangPortStage(
     }
     val lyricsJson = remember(lines) { LiuguangBridgePayload.lyricsJson(lines) }
     val paletteJson = remember(cover.palette) { LiuguangBridgePayload.paletteJson(cover.palette) }
+    // 原版 Folia 背景（隐现/莫奈/漫游等）与群唱头像都需要真实封面：把 512px 封面压成 JPEG data URL 传进 WebView。
+    val coverDataState = produceState(initialValue = "", cover.crisp) {
+        val bitmap = cover.crisp
+        value = if (bitmap == null) {
+            ""
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val out = ByteArrayOutputStream()
+                    if (bitmap.asAndroidBitmap().compress(Bitmap.CompressFormat.JPEG, 86, out)) {
+                        "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    } else {
+                        ""
+                    }
+                }.getOrDefault("")
+            }
+        }
+    }
+    val coverDataUrl = coverDataState.value
     val error = errorState.value
 
     // 暂停态仅同步一次位置后立即停掉 33ms 帧推送循环；恢复播放 / WebGL ready 后续推。
@@ -296,6 +334,7 @@ fun LiuguangPortStage(
     LaunchedEffect(controller, trackKey, lyricsJson) { controller.setLyrics(lyricsJson) }
     LaunchedEffect(controller, paletteJson) { controller.setPalette(paletteJson) }
     LaunchedEffect(controller, trackTitle, trackArtist) { controller.setTrackInfo(trackTitle, trackArtist) }
+    LaunchedEffect(controller, coverDataUrl) { controller.setCover(coverDataUrl) }
 
     Box(
         modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onSeek(idx) } }

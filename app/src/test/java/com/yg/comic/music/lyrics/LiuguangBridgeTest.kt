@@ -99,7 +99,7 @@ class LiuguangBridgeTest {
             )
         )
         assertEquals(
-            """{"primary":"#7c5cff","secondary":"#4cc9f0","highlight":"#ffffff","glowColor":"#9b7bff"}""",
+            """{"primary":"#7c5cff","secondary":"#4cc9f0","highlight":"#ffffff","glowColor":"#9b7bff","deep":"#171327"}""",
             json,
         )
     }

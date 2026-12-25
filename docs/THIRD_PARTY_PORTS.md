@@ -56,3 +56,13 @@ AGPL-3.0 全文见 Mineradio-paused 仓库 `docs/licenses/AGPL-3.0.txt`。
   - 歌词数据适配（`port/main.tsx`）：严格按 Folia `parserCore` 规则把 Kotlin 传来的 `t/duration/text/translation/words` 转成 Folia `Line/Word`；纯行 LRC 用原版 `estimateLrcLineEndTime` + `buildTimedWords`，逐词歌词以最后一个词结束为行尾；当前行用与原版 `findLatestActiveLineIndex` 相同的严格 `startTime <= t <= endTime` 判定，间奏不拖句；进度通过 Framer Motion `MotionValue` 驱动，桥接对象 `LiuguangBridge` 保持 `setLyrics/setPosition/setPlaying/setPalette/setTrackInfo/debugState` 不变。
 - **原生接入**：`StageLiuguangWebView.kt` 的 `fume/cadenza/cappella/partita` 四种 style 加载 `assets/folia/index.html?style=...`，`classic` 仍加载原 `assets/liuguang/index.html`；`LiuguangPortStage`、特效枚举与桥数据 JSON 均未改。
 - **缺失的外壳项（如实说明）**：Folia 桌面的全局背景层（`latent/monet/common` 等背景注册表，含 WebGL/paper shaders）、歌词视频层、桌面返回按钮与设置面板属于宿主外壳，本次未搬；页面用封面调色板生成暗色径向渐变底（与原版 `theme.backgroundColor` 同基调）。Cappella 默认使用 Folia 内置头像（未传 `coverUrl`）；音频能量由 WebView 侧温和呼吸脉冲模拟（旧舞台未向 WebView 传 FFT 数据）。
+
+## 0.1.384 · Folia 原版背景层与封面桥接补齐
+
+- **补齐 0.1.383 裁掉的外壳项**：
+  - 背景层：在移植工程新增薄包装 `port/FoliaBackground.tsx`，直接调用上游六个背景渲染核心——隐现 `LatentBackground`（默认，封面取色点阵 + 流体 MeshGradient，随 `audioPower/audioBands` 响应）、通用 `GeometricBackground`、莫奈 `MonetBackgroundLayer`、漫游 `NomandBackgroundLayer`、空 `SoraBackground`、嵌入 `UrlBackgroundLayer`；不经过 `backgrounds/registry` 与设置面板，避免把 `react-window` 等桌面设置 UI 依赖拖进 WebView。浮名按上游 `entry.backgroundConfig` 默认关闭通用几何图形，由浮名自己的画布画背景物体。
+  - 封面：`LiuguangBridge` 新增 `setCover(dataUrl)` 与 `setBackground(mode)`；原生 `LiuguangPortStage` 把 `StageCoverArt.crisp`（512px）在后台线程压成 JPEG data URL 传给 WebView，并写入 sticky 队列避免 ready 前丢失；群唱默认 `avatarSource='cover'` 现在真正使用封面裁切头像，隐现/莫奈/漫游背景也拿到真实封面色。
+  - 深底色：`paletteJson` 增加 `deep`，主题 `backgroundColor` 使用原生封面调色板的 `deep`（旧版 `#09090b` 作为缺省兜底）。
+  - 背景模式可通过 WebView URL `?bg=latent|common|monet|nomand|sora|url` 或桥 `setBackground(mode)` 切换，原生 `LiuguangPortStage` 增加 `backgroundMode` 参数（默认 `latent`）。
+- **依赖**：移植工程补 `@paper-design/shaders-react`、`@paper-design/shaders`、`react-colorful`、`twgl.js`；打包后 `assets/folia/assets/folia.js` 约 4.54 MB，新增 `monetBackground.worker-*.js`。
+- **未搬/仍有限**：Folia 桌面背景设置面板与每背景调参 UI、背景切换过渡层（`VisualizerBackgroundTransition`）、TTML 和声叠加层（原生歌词未带背景和声）、真实音频 FFT（仍为 WebView 模拟呼吸脉冲）；嵌入背景 `url` 无图片列表时为空背景。原有 0.1.381 旧文件保留但四个 Folia 主题仍只加载 `assets/folia/`。
