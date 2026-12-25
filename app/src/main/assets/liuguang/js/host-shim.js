@@ -158,7 +158,7 @@
     return idx;
   }
   function lyricFontStackForKey() {
-    return 'Inter,"Noto Sans SC","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",Arial,sans-serif';
+    return 'Inter,"Noto Sans SC","HarmonyOS Sans SC","PingFang SC","Noto Serif SC",Arial,sans-serif';
   }
   function lyricTranslationScaleValue() { return 1; }
   function lyricTranslationOpacityValue() { return 1; }

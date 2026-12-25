@@ -22,6 +22,12 @@
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     host.uniforms.uPixel.value = dpr;
     createLyricsParticles();
+    // 原版 03-lyrics-star-river.js:107 把星河挂在 stageLyrics.group 下，
+    // 而 16-folia-classic-lyrics.js:706-718 逐帧隐藏该 group 以改用 DOM 逐词歌词；
+    // Three.js 父节点 visible=false 会连带隐藏所有子节点，导致 420 颗粒子完全不可见。
+    // 仅将星河节点重挂到 scene，保留原版 shader / 时序 / 透明度 / 位置逻辑不变。
+    var river = host.stageLyrics.starRiver;
+    if (river) host.scene.add(river);
   } catch (err) {
     renderer = null;
     webglError = 'webgl: ' + String(err && err.message || err);
@@ -63,10 +69,20 @@
     host.stageLyrics.highBloom = 0.3 + u.uBeat.value * 0.2;
     host.stageLyrics.beatGlow = u.uBeat.value;
     var idx = stageLyricIndexForSeconds(host.state.positionSec);
+    // 无歌词/未加载歌词时保留一个稳定基线尺寸，避免原版 03:131-134 把星河透明度衰减到 0。
+    // 有歌词时仍由原版 updateLyricStarRiver 逐词发光跟随驱动。
     host.stageLyrics.current = idx >= 0
       ? { userData: { lyric: { textWorldW: 4.2, textWorldH: 0.58 } } }
-      : null;
+      : { userData: { lyric: { textWorldW: 3.4, textWorldH: 0.58 } } };
     if (typeof updateLyricStarRiver === 'function') updateLyricStarRiver(dt);
+    var river = host.stageLyrics.starRiver;
+    if (river && river.material && river.material.uniforms && fx.lyricGlowParticles !== false
+        && fx.preset !== SKULL_PRESET_INDEX) {
+      var uOpacity = river.material.uniforms.uOpacity;
+      var minOpacity = idx >= 0 ? 0.22 : 0.26;
+      if (uOpacity && uOpacity.value < minOpacity) uOpacity.value = minOpacity;
+      river.visible = true;
+    }
     if (renderer) renderer.render(host.scene, host.camera);
   }
   if (renderer) requestAnimationFrame(loop);
@@ -100,6 +116,11 @@
         token: window.trackSwitchToken,
         error: webglError || window.__foliaLastError || '',
         hasStarRiver: !!host.stageLyrics.starRiver,
+        starRiverInScene: !!(host.stageLyrics.starRiver && host.stageLyrics.starRiver.parent === host.scene),
+        starRiverVisible: !!(host.stageLyrics.starRiver && host.stageLyrics.starRiver.visible),
+        starRiverOpacity: host.stageLyrics.starRiver && host.stageLyrics.starRiver.material
+          && host.stageLyrics.starRiver.material.uniforms
+          ? host.stageLyrics.starRiver.material.uniforms.uOpacity.value : 0,
         words: typeof window.__mineradioFoliaWords === 'function' ? window.__mineradioFoliaWords() : []
       };
     }
