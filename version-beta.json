@@ -1,8 +1,8 @@
 {
-  "size": 41939633,
-  "version": "0.1.382",
-  "code": 382,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.382/YGComic-0.1.382-release.apk",
-  "sha256": "04fe3b2e06e64ba793fef80fce126758a22e9cdc0ad815ae367c1981280e9e01",
-  "notes": "# YGComic 0.1.382\n\n- 修复歌词对不齐：\n  - 浮名 / 心象 / 群唱 / 云阶 4 个 Folia 主题改为严格按行时间戳切句，去掉原来提前约 0.28 秒的切句提前量，与原版「流光」一致。\n  - 普通 LRC（无逐词时间）遇到句尾长间奏时，按实际演唱速度收束高亮时长，不再把一句歌词拖到下一句才亮完；逐词节奏对齐原版流光的字权重铺开规则。\n  - 全部词的起始时间相同的异常逐词数据会按行时长重新铺开，避免整行同亮或整行不亮。\n  - 「流光」粒子歌词的粒子打散/重组仍在行前 0.28 秒预热，但高亮进度严格从行时间戳开始，不再提前扫光。\n- 验证：0.1.382 通过 JVM 单测与无头 Edge 对时验证（普通 LRC、逐词源、等时间源；7.9s 仍停留上一句、8.01s 才切句；长间奏行 9.5s 高亮进度由约 18% 修正到约 45.7%）。尚未在 Android 真机实机验收。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.381。"
+  "size": 46738405,
+  "version": "0.1.383",
+  "code": 383,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.383/YGComic-0.1.383-release.apk",
+  "sha256": "ba3d1ab53103f532442b94b3401dfa40f37ee575ba52563c4cb64bbee13232e1",
+  "notes": "# YGComic 0.1.383\n\n- Folia 前排四主题（浮名 / 心象 / 群唱 / 云阶）改为直接搬 Folia 原版 React/Canvas 核心组件，不再使用 0.1.381 的独立简化重写：\n  - 直接复用 Folia v0.8.4 的 `VisualizerFume`、`VisualizerCadenza`、`VisualizerCappella`、`VisualizerPartita` 及其排版、镜头、散字、气泡、阶梯块、手写/发光动画模块，并打包内置头像与表情包资源（AGPL-3.0，详见 `docs/THIRD_PARTY_PORTS.md`）。\n  - 歌词桥接协议保持不变：`setLyrics / setPosition / setPlaying / setPalette / setTrackInfo` 原样对接，`classic`「流光」继续走原页面；四个 Folia 主题加载新的 `assets/folia/index.html?style=...`。\n  - 歌词时钟按 Folia 原版规则：普通 LRC 用 `estimateLrcLineEndTime` + `buildTimedWords` 补逐词时间；逐词歌词按最后一个词收束行尾；当前行严格按 `startTime <= t <= endTime` 判定，间奏不拖句。\n  - 仅做手机托管适配：去掉 Folia 桌面播放器的背景层、返回按钮与设置面板；字幕底距竖屏 76px / 横屏 24px；浮名在 <640px 竖屏降低活动行镜头缩放，避免整句被裁出屏幕；背景使用封面调色板的暗色径向渐变底。\n- 验证：JVM 单测通过；无头 Edge 400×869 竖屏验证四个主题的逐词与普通 LRC 歌词，截图确认原版浮名文章镜头、心象散字布局、群唱气泡栈、云阶阶梯块均正常渲染且无运行时报错。尚未在 Android 真机实机验收。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.382。"
 }
