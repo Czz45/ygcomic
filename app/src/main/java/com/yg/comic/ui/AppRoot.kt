@@ -2,8 +2,11 @@ package com.yg.comic.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,12 +22,18 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.zIndex
 import com.yg.comic.ui.shelf.ShelfFilterOverlay
 import com.yg.comic.ui.shelf.rememberShelfFilterMenu
 import androidx.compose.ui.unit.dp
@@ -93,6 +102,11 @@ fun AppRoot(store: SettingsStore) {
     val musicController = remember { MusicController.get(app) }
     val musicState by musicController.state.collectAsStateWithLifecycle()
     val showFloatingMusicButton = musicState.hasTrack && musicState.current != null
+    // 378：右下圆钮实测矩形（根坐标），供播放页圆形放大转场定位圆心；0.5px 去重避免重组回环。
+    var floatingButtonBounds by remember { mutableStateOf<Rect?>(null) }
+    var lyricsTopLeft by remember { mutableStateOf(Offset.Zero) }
+    // 378：播放页转场期间底栏保持压在 NavHost 之下，退出收缩到圆钮尺寸后再显形，避免圆钮提前盖在播放页上。
+    var lyricsTransitionRunning by remember { mutableStateOf(false) }
     // 首次启动灌入内置默认屏蔽池（库空才灌，不覆盖用户自定义）
     LaunchedEffect(Unit) {
         repo.ensureDefaultReplaceRules()
@@ -105,6 +119,10 @@ fun AppRoot(store: SettingsStore) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Tab.Home.route
+    val openLyrics = {
+        lyricsTransitionRunning = true
+        navController.navigate("lyrics") { launchSingleTop = true }
+    }
     // 外部共享进来的书源（开源阅读分享 / 文件打开）：一旦到达就跳到书源页，由该页消费并导入。
     val sharedPending by com.yg.comic.ui.source.SharedSource.pending.collectAsState()
     LaunchedEffect(sharedPending) {
@@ -219,15 +237,60 @@ fun AppRoot(store: SettingsStore) {
                     MusicShelfScreen(
                         repo,
                         bottomClearance = shelfBottomClearance,
-                        onOpenLyrics = { navController.navigate("lyrics") },
+                        onOpenLyrics = openLyrics,
                     )
                 }
             }
-            composable("lyrics") {
-                com.yg.comic.music.lyrics.LyricsScreen(
-                    store = store,
-                    onBack = { navController.popBackStack() },
-                )
+            // 378：从右下圆钮/音乐页进入播放页用「单层壳」圆形放大 reveal，退出对称收缩。
+            // 一帧只有一份播放页内容节点：直接裁切该 destination 自身，不叠第二套壳；
+            // 圆心来自圆钮实测 bounds，progress 由 NavHost 的 Transition 驱动，
+            // 与 WebView 初始化解耦（首帧即可开始放大）。
+            composable(
+                route = "lyrics",
+                // AnimatedContent 的退出动画负责让播放页节点在收缩期间保持寄存；
+                // 与圆形 reveal 使用同一时长，避免 pop 时内容先被移除导致硬切。
+                enterTransition = { fadeIn(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
+                exitTransition = { fadeOut(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
+                popEnterTransition = { fadeIn(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
+                popExitTransition = { fadeOut(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
+            ) {
+                DisposableEffect(Unit) {
+                    onDispose {
+                        // 等播放页节点真正离场后，底栏才回到 NavHost 上层。
+                        lyricsTransitionRunning = false
+                    }
+                }
+                val revealProgress by transition.animateFloat(
+                    transitionSpec = {
+                        tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)
+                    },
+                    label = "lyricsCircularReveal",
+                ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            val tl = coords.boundsInRoot().topLeft
+                            if (lyricsTopLeft != tl) lyricsTopLeft = tl
+                        }
+                        .graphicsLayer {
+                            clip = true
+                            val bounds = floatingButtonBounds
+                            val origin = bounds?.center?.minus(lyricsTopLeft)
+                                ?: Offset(size.width, size.height)
+                            val buttonRadiusPx = bounds?.width?.div(2f)
+                                ?: (FLOATING_MUSIC_BUTTON_DP.dp.toPx() / 2f)
+                            shape = CircularRevealShape(
+                                center = origin,
+                                radius = revealRadius(size, origin, buttonRadiusPx, revealProgress),
+                            )
+                        },
+                ) {
+                    com.yg.comic.music.lyrics.LyricsScreen(
+                        store = store,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable(Tab.Settings.route) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(
@@ -355,9 +418,12 @@ fun AppRoot(store: SettingsStore) {
         // Fade in place. The last measured clearance survives the exit.
         AnimatedVisibility(
             visible = showTabs,
-            modifier = Modifier.align(Alignment.BottomCenter),
+            // 378：进入播放页时底栏必须在 NavHost 之下，退出收缩到圆钮尺寸后再回到上层；
+            // 弹窗/筛选层始终在底栏上方（zIndex 只在转场期间临时降到 -1）。
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .zIndex(if (showTabs && !lyricsTransitionRunning) 0f else -1f),
             enter = fadeIn(tween(NAV_MS)),
-            exit = fadeOut(tween(NAV_MS)),
+            exit = fadeOut(tween(140)),
         ) {
             Box(Modifier.onSizeChanged { tabBarHeightPx = it.height }.then(
                 if (showTabs) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() },
@@ -382,14 +448,22 @@ fun AppRoot(store: SettingsStore) {
                     endSlotWidth = if (showFloatingMusicButton) FLOATING_MUSIC_BUTTON_DP.dp else 0.dp,
                     endSlot = if (showFloatingMusicButton) {
                         {
-                            FloatingMusicCoverButton(
-                                trackUri = musicState.current?.trackUri,
-                                playing = musicState.playing,
-                                onClick = {
-                                    if (!showTabs || shelfFilter.show) return@FloatingMusicCoverButton
-                                    navController.navigate("lyrics") { launchSingleTop = true }
+                            Box(
+                                Modifier.onGloballyPositioned { coords ->
+                                    val bounds = coords.boundsInRoot()
+                                    if (floatingButtonBounds != bounds) floatingButtonBounds = bounds
                                 },
-                            )
+                            ) {
+                                FloatingMusicCoverButton(
+                                    trackUri = musicState.current?.trackUri,
+                                    playing = musicState.playing,
+                                    onClick = {
+                                        // 378：筛选层开着时先收起再进播放页，绝不静默吞掉点击。
+                                        if (shelfFilter.show) shelfFilter.dismiss()
+                                        openLyrics()
+                                    },
+                                )
+                            }
                         }
                     } else null,
                 )
