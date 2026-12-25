@@ -1,9 +1,10 @@
 package com.yg.comic.music.lyrics
 
 /**
- * 歌词页整页舞台特效，共 17 种：
+ * 歌词页整页舞台特效，共 18 种：
  * - 前 6 种为 372 新增的原生 AGSL GPU 舞台（`RuntimeShader` 片元着色器 + 原生逐词动效）
- * - 后 11 种为 371 的 Zilux2 原版源码直译舞台（AGPL-3.0）
+ * - 中间 11 种为 371 的 Zilux2 原版源码直译舞台（AGPL-3.0）
+ * - 末 1 种为 375 的 Mineradio-paused「流光」+ 星河粒子镜头舞台（AGPL-3.0）
  *
  * - 枚举名 / key 是全组约定死的（B/C 组按同名接各自舞台函数），不要改。
  * - 本文件只放枚举元数据 + 基础逐词/行进度纯函数；17 套独立舞台绘制见各 Stage* 文件。
@@ -31,6 +32,7 @@ enum class LyricEffect(
     FLOW("flow", "拼合", "原版拼合：分镜构图 + 网点几何底纹 + 镜头连续推移"),
     CANDY("candy", "糖果飞行", "原版糖果飞行：纵深穿越 / 高空下坠"),
     PIXEL_JOURNEY("pixel", "像素旅途", "原版像素旅途：像素小狐狸赶路三段风景"),
+    LIUGUANG("liuguang", "流光", "Mineradio「流光」：随机机位逐词流光 + 星河粒子镜头"),
     ;
 
     companion object {
