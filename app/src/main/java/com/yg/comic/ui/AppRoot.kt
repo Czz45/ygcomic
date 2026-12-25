@@ -92,6 +92,7 @@ fun AppRoot(store: SettingsStore) {
     val repo = remember { app.repo }
     val musicController = remember { MusicController.get(app) }
     val musicState by musicController.state.collectAsStateWithLifecycle()
+    val showFloatingMusicButton = musicState.hasTrack && musicState.current != null
     // 首次启动灌入内置默认屏蔽池（库空才灌，不覆盖用户自定义）
     LaunchedEffect(Unit) {
         repo.ensureDefaultReplaceRules()
@@ -377,24 +378,20 @@ fun AppRoot(store: SettingsStore) {
                             }
                         }
                     },
-                    endSlotWidth = FLOATING_MUSIC_BUTTON_DP.dp,
-                    endSlot = {
-                        FloatingMusicCoverButton(
-                            trackUri = musicState.current?.trackUri,
-                            playing = musicState.playing,
-                            onClick = {
-                                if (!showTabs || shelfFilter.show) return@FloatingMusicCoverButton
-                                if (musicState.hasTrack) {
+                    // 376：无音频（未加载当前曲目）时整个按钮不渲染、不占宽；暂停态仍保留显示。
+                    endSlotWidth = if (showFloatingMusicButton) FLOATING_MUSIC_BUTTON_DP.dp else 0.dp,
+                    endSlot = if (showFloatingMusicButton) {
+                        {
+                            FloatingMusicCoverButton(
+                                trackUri = musicState.current?.trackUri,
+                                playing = musicState.playing,
+                                onClick = {
+                                    if (!showTabs || shelfFilter.show) return@FloatingMusicCoverButton
                                     navController.navigate("lyrics") { launchSingleTop = true }
-                                } else {
-                                    navController.navigate(Tab.Music.route) {
-                                        popUpTo(Tab.Home.route) { inclusive = false }
-                                        launchSingleTop = true
-                                    }
-                                }
-                            },
-                        )
-                    },
+                                },
+                            )
+                        }
+                    } else null,
                 )
             }
         }
