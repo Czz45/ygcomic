@@ -22,12 +22,23 @@
     positionSec: 0,
     playing: false,
     trackDurationSec: 0,
-    trackToken: 0
+    trackToken: 0,
+    trackTitle: '',
+    trackArtist: ''
   };
+
+  // 381：Folia 前排主题（浮名 / 心象 / 群唱 / 云阶）通过 URL ?style= 选择；非法值回退 classic。
+  var LYRIC_STYLE_WHITELIST = { classic: 1, fume: 1, cadenza: 1, cappella: 1, partita: 1 };
+  var requestedLyricStyle = 'classic';
+  try {
+    var styleParams = new URLSearchParams(global.location && global.location.search || '');
+    var styleParam = styleParams.get('style');
+    if (styleParam && LYRIC_STYLE_WHITELIST[styleParam]) requestedLyricStyle = styleParam;
+  } catch (_) { /* fallthrough */ }
 
   // 原版默认 fx 值（来自 16-folia-classic-lyrics.js / 03-lyrics-star-river.js 的读取点）
   var fx = {
-    lyricStyle: 'classic',
+    lyricStyle: requestedLyricStyle,
     particleLyrics: true,
     lyricGlow: true,
     lyricGlowLinked: true,
@@ -191,6 +202,10 @@
       global.trackSwitchToken = trackSwitchToken;
       stageLyrics.current = null;
     },
+    setTrackInfo: function (title, artist) {
+      state.trackTitle = String(title || '');
+      state.trackArtist = String(artist || '');
+    },
     setPosition: function (seconds) {
       state.positionSec = Math.max(0, Number(seconds) || 0);
     },
@@ -212,6 +227,7 @@
   global.fx = fx;
   global.lyricsLines = lyricsLines;
   global.trackSwitchToken = trackSwitchToken;
+  global.LYRIC_STYLE_WHITELIST = LYRIC_STYLE_WHITELIST;
   global.SKULL_PRESET_INDEX = SKULL_PRESET_INDEX;
   global.lyricThreeColor = lyricThreeColor;
   global.particleBudgetHeadroom = particleBudgetHeadroom;

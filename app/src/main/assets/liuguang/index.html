@@ -12,14 +12,17 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
   <title>Mineradio Liuguang</title>
   <link rel="stylesheet" href="css/lyrics.css">
+  <link rel="stylesheet" href="css/folia-themes.css">
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
     #canvas-container { position: fixed; inset: 0; z-index: 0; }
     #gl-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     #folia-classic-lyrics { z-index: 2; }
     .folia-classic-translation { z-index: 3; }
-    /* 380：粒子组字初始化成功后隐藏 DOM 正文；若粒子模块异常，DOM 文字自动恢复显示。 */
+    /* 380/381：粒子组字初始化成功后隐藏 DOM 正文；若粒子模块异常，DOM 文字自动恢复显示。 */
     html.pl-particle-on #folia-classic-lyrics .folia-classic-line { opacity: 0 !important; }
+    /* 381：非流光 Folia 主题只显示自己的 DOM 舞台，不让原版 DOM 正文透出。 */
+    html:not([data-folia-theme="classic"]) #folia-classic-lyrics { display: none !important; }
   </style>
 </head>
 <body>
@@ -30,6 +33,13 @@
   <script src="js/17-cjk-word-segmenter.js"></script>
   <script src="js/16-folia-classic-lyrics.js"></script>
   <script src="js/18-particle-lyrics.js"></script>
+  <script src="js/19-folia-themes.js"></script>
   <script src="js/host-boot.js"></script>
+  <script>
+    // 381：标记当前主题，供 CSS 隔离 classic DOM 与 Folia 新主题舞台。
+    try {
+      document.documentElement.setAttribute('data-folia-theme', (window.__liuguangHost && window.__liuguangHost.fx && window.__liuguangHost.fx.lyricStyle) || 'classic');
+    } catch (_) { /* ignore */ }
+  </script>
 </body>
 </html>

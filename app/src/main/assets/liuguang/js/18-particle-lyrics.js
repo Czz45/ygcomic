@@ -1,32 +1,68 @@
-// YGComic 380 · 粒子组字歌词（流光舞台）
+// YGComic 381 · 粒子组字歌词（流光舞台）
 //
-// 从当前歌词行的字形像素里采样几千个粒子，粒子先散开、旋转飞入并汇聚成完整歌词，
-// 已唱部分高亮、未唱部分冷色微亮，换行时旧字散开、新字重新聚拢。
-// 纯 WebGL Points + ShaderMaterial，复用 03-lyrics-star-river.js 的同一套相机/渲染器。
+// 和 380 的「旧句散开销毁 + 新句另起一团」不同：这里只有固定的一池粒子。
+// 换句时同一批粒子从旧句字形位置被甩出去（旋涡 + 噪声云），再收拢到新句字形目标点，
+// 所以整首歌会连续出现「字 → 打散 → 重组 → 打散 → 重组」。
+// 纯 WebGL Points + ShaderMaterial，复用 03-lyrics-star-river.js 的相机与渲染器。
 (function () {
   'use strict';
 
   var host = window.__liuguangHost;
   if (!host || typeof THREE === 'undefined' || !host.scene || !host.camera) return;
 
+  // 381：粒子池比 380 的常规行更密，保证同一批粒子多次打散重组后字形仍然清晰。
+  var POOL_SIZE = 6400;
+  var MORPH_DURATION = 1.22;
+
   var rootGroup = new THREE.Group();
   rootGroup.name = 'particleLyrics';
   rootGroup.position.set(0, 0.26, 1.62);
   host.scene.add(rootGroup);
 
-  var active = null;
-  var dying = [];
+  var geometry = null;
+  var material = null;
+  var points = null;
+  var started = false;
+
+  var arrays = {
+    from: new Float32Array(POOL_SIZE * 3),
+    to: new Float32Array(POOL_SIZE * 3),
+    burst: new Float32Array(POOL_SIZE * 3),
+    seeds: new Float32Array(POOL_SIZE),
+    normX: new Float32Array(POOL_SIZE),
+    prevNormX: new Float32Array(POOL_SIZE),
+    sizes: new Float32Array(POOL_SIZE)
+  };
+
+  var active = {
+    line: null,
+    lineIndex: -1,
+    text: '',
+    nextLine: null,
+    lineEnd: 0,
+    progress: 0,
+    prevProgress: 0,
+    morph: 1,
+    hasLine: false
+  };
+
   var lastToken = null;
   var lastBuildKey = '';
   var lastLineIndex = -1;
   var lastLineText = '';
-  var forceRebuild = true;
+  var morphCycle = 0;
+  var builtCount = 0;
+  var forceRebuild = false;
+  var styleChecked = false;
+
   var debug = {
     points: 0,
     drawCount: 0,
     line: '',
     lineIndex: -1,
-    gather: 0,
+    morph: 1,
+    gather: 1,
+    cycle: 0,
     entries: 0,
     built: 0,
     error: ''
@@ -66,6 +102,10 @@
     };
   }
 
+  function styleOn() {
+    return !host.fx || host.fx.lyricStyle === 'classic';
+  }
+
   function fontStack() {
     if (typeof lyricFontStackForKey === 'function') {
       try { return lyricFontStackForKey(host.fx && host.fx.lyricFont); } catch (_) { /* fallthrough */ }
@@ -100,26 +140,28 @@
     colorCache.unsung.copy(fn(p.secondary || p.glowColor || p.primary || '#9cffdf', '#9cffdf', 0.38));
     colorCache.sung.copy(fn(p.highlight || '#ffffff', '#fff8e6', 0.78));
     colorCache.flare.copy(fn(p.glowColor || p.secondary || '#9cffdf', '#9cffdf', 0.52));
-    applyColors(active);
-    for (var i = 0; i < dying.length; i++) applyColors(dying[i]);
+    if (material && material.uniforms) {
+      material.uniforms.uUnsungColor.value.copy(colorCache.unsung);
+      material.uniforms.uSungColor.value.copy(colorCache.sung);
+      material.uniforms.uFlareColor.value.copy(colorCache.flare);
+    }
   }
 
-  function applyColors(entry) {
-    if (!entry || !entry.mat || !entry.mat.uniforms) return;
-    entry.mat.uniforms.uUnsungColor.value.copy(colorCache.unsung);
-    entry.mat.uniforms.uSungColor.value.copy(colorCache.sung);
-    entry.mat.uniforms.uFlareColor.value.copy(colorCache.flare);
+  function setDomHidden(on) {
+    if (!document.documentElement) return;
+    if (on) document.documentElement.classList.add('pl-particle-on');
+    else document.documentElement.classList.remove('pl-particle-on');
   }
 
-  /** 380：把一行歌词折成 1–3 行，避免 8 个字挤在手机屏一条线里变成糊点。 */
+  /** 把一行歌词折成 1–4 行，每行最多 4 字：字够大、每字分的粒子够多，字形才不会糊成一团。 */
   function splitLyricLines(text) {
     var trimmed = String(text || '').trim().replace(/\s+/g, ' ');
-    var chars = Array.from ? Array.from(trimmed) : trimmed.split('');
-    if (chars.length <= 5) return [trimmed];
-    var tokens = trimmed.split(' ');
-    if (tokens.length > 1) {
-      var bestIdx = 1;
-      var bestDiff = Infinity;
+    if (!trimmed) return [''];
+    if (/^[\x00-\x7F]+$/.test(trimmed)) {
+      // 纯英文行按词均分两行，避免把单词截断。
+      var tokens = trimmed.split(' ');
+      if (tokens.length <= 1) return [trimmed];
+      var bestIdx = 1, bestDiff = Infinity;
       for (var i = 1; i < tokens.length; i++) {
         var left = tokens.slice(0, i).join(' ');
         var right = tokens.slice(i).join(' ');
@@ -128,17 +170,20 @@
       }
       return [tokens.slice(0, bestIdx).join(' '), tokens.slice(bestIdx).join(' ')];
     }
-    var maxLines = chars.length > 10 ? 3 : 2;
-    var per = Math.ceil(chars.length / maxLines);
+    var chars = Array.from(trimmed.replace(/ /g, ''));
+    if (chars.length <= 4) return [trimmed];
+    var lineCount = Math.min(4, Math.ceil(chars.length / 4));
+    var per = Math.ceil(chars.length / lineCount);
     var out = [];
     for (var k = 0; k < chars.length; k += per) out.push(chars.slice(k, k + per).join(''));
     return out;
   }
 
+  /** 采样当前行字形，固定输出 POOL_SIZE 个点，保证换句时粒子索引一一对应。 */
   function sampleGlyphs(text, seedBase) {
     var layoutLines = splitLyricLines(text);
     var fontSize = 128;
-    var font = '700 ' + fontSize + 'px ' + fontStack();
+    var font = '600 ' + fontSize + 'px ' + fontStack();
     var measureCanvas = document.createElement('canvas');
     var measureCtx = measureCanvas.getContext('2d', { willReadFrequently: true });
     measureCtx.font = font;
@@ -189,122 +234,134 @@
     if (totalChars <= 0) return null;
 
     var data = ctx.getImageData(0, 0, canvasW, canvasH).data;
-    var candidates = [];
-    for (var y = 1; y < canvasH - 1; y++) {
-      var lineIdx = -1;
-      for (var lr = 0; lr < charBoxes.length; lr++) {
-        if (y >= charBoxes[lr].top && y < charBoxes[lr].bottom) { lineIdx = lr; break; }
-      }
-      if (lineIdx < 0) continue;
+    function alphaAt(x, y) { return data[(y * canvasW + x) * 4 + 3]; }
+    function boxAt(lineIdx, x) {
       var boxesForRow = charBoxes[lineIdx].boxes;
-      for (var x = 1; x < canvasW - 1; x++) {
-        var a = data[(y * canvasW + x) * 4 + 3];
-        if (a < 110) continue;
-        var box = null;
-        for (var bi = 0; bi < boxesForRow.length; bi++) {
-          if (x >= boxesForRow[bi].start - 0.5 && x <= boxesForRow[bi].end + 0.5) { box = boxesForRow[bi]; break; }
-        }
+      for (var bi = 0; bi < boxesForRow.length; bi++) {
+        if (x >= boxesForRow[bi].start - 0.5 && x <= boxesForRow[bi].end + 0.5) return boxesForRow[bi];
+      }
+      return null;
+    }
+    function rowLineAt(y) {
+      for (var lr = 0; lr < charBoxes.length; lr++) {
+        if (y >= charBoxes[lr].top && y < charBoxes[lr].bottom) return lr;
+      }
+      return -1;
+    }
+    // 先用原始像素统计字形面积，再按等距网格取样：点阵均匀铺在笔画上，字才立得起来。
+    var inkPixels = 0;
+    for (var y0 = 1; y0 < canvasH - 1; y0 += 2) {
+      var lr0 = rowLineAt(y0);
+      if (lr0 < 0) continue;
+      for (var x0 = 1; x0 < canvasW - 1; x0 += 2) {
+        if (alphaAt(x0, y0) >= 110 && boxAt(lr0, x0)) inkPixels += 4;
+      }
+    }
+    if (inkPixels <= 0) return null;
+    var gridStep = Math.max(1.15, Math.sqrt(inkPixels / POOL_SIZE) * 0.94);
+    var candidates = [];
+    var gridOffset = gridStep * 0.5;
+    var jrnd = mulberry32(hashString(text) ^ 0x45D9F3B ^ (seedBase * 97));
+    for (var gy = gridOffset; gy < canvasH - 1; gy += gridStep) {
+      var y = Math.floor(gy);
+      var lineIdx = rowLineAt(y);
+      if (lineIdx < 0) continue;
+      for (var gx = gridOffset; gx < canvasW - 1; gx += gridStep) {
+        var x = Math.floor(gx);
+        if (alphaAt(x, y) < 110) continue;
+        var box = boxAt(lineIdx, x);
         if (!box) continue;
         var localX = clamp((x - box.start) / Math.max(1, box.end - box.start), 0, 1);
         var order = clamp((box.order + localX) / totalChars, 0, 1);
-        candidates.push([x + 0.5, y + 0.5, order, a / 255]);
+        var jx = (jrnd() - 0.5) * gridStep * 0.42;
+        var jy = (jrnd() - 0.5) * gridStep * 0.42;
+        candidates.push([x + 0.5 + jx, y + 0.5 + jy, order, alphaAt(x, y) / 255, gridStep]);
       }
     }
     if (!candidates.length) return null;
 
-    var targetCount = clamp(Math.round(540 * totalChars), 1900, 5200);
-    var count = Math.min(targetCount, candidates.length);
     var rnd = mulberry32(hashString(text) ^ (seedBase * 2654435761));
-    // Partial Fisher-Yates：均匀随机挑 count 个填充像素，粒子沿真实字形分布。
-    for (var i = 0; i < count; i++) {
-      var j = i + Math.floor(rnd() * (candidates.length - i));
-      var tmp = candidates[i];
-      candidates[i] = candidates[j];
-      candidates[j] = tmp;
+    if (candidates.length > POOL_SIZE) {
+      // Partial Fisher-Yates：网格点仍均匀，只随机挑出粒子池需要的数量。
+      for (var si = 0; si < POOL_SIZE; si++) {
+        var sj = si + Math.floor(rnd() * (candidates.length - si));
+        var stmp = candidates[si];
+        candidates[si] = candidates[sj];
+        candidates[sj] = stmp;
+      }
     }
 
     var view = viewAt(rootGroup.position.z);
-    var maxW = Math.max(1.0, view.w * 0.92);
+    var maxW = Math.max(1.0, view.w * 0.88);
     var worldW = Math.min(maxW, canvasW * 0.00415);
     var scale = worldW / canvasW;
-    var worldH = canvasH * scale;
-    var position = new Float32Array(count * 3);
-    var scatter = new Float32Array(count * 3);
-    var seeds = new Float32Array(count);
-    var normX = new Float32Array(count);
-    var sizes = new Float32Array(count);
-    var spreadX = Math.max(2.2, view.w * 1.35);
-    var spreadY = Math.max(1.5, view.h * 0.88);
+    var position = new Float32Array(POOL_SIZE * 3);
+    var normX = new Float32Array(POOL_SIZE);
+    var sizes = new Float32Array(POOL_SIZE);
 
-    for (var k = 0; k < count; k++) {
-      var p = candidates[k];
-      var wx = (p[0] - canvasW / 2) * scale;
-      var wy = -(p[1] - canvasH / 2) * scale;
-      position[k * 3] = wx;
-      position[k * 3 + 1] = wy;
-      position[k * 3 + 2] = 0;
-
-      var rr = Math.pow(rnd(), 0.62);
-      var ang = rnd() * Math.PI * 2;
-      scatter[k * 3] = Math.cos(ang) * spreadX * rr;
-      scatter[k * 3 + 1] = Math.sin(ang) * spreadY * rr;
-      scatter[k * 3 + 2] = (rnd() - 0.5) * 0.8;
-
-      seeds[k] = rnd();
-      normX[k] = p[2];
-      sizes[k] = 0.72 + rnd() * 0.62 + p[3] * 0.18;
+    for (var k = 0; k < POOL_SIZE; k++) {
+      var pick = candidates[k % candidates.length];
+      var px = pick[0];
+      var py = pick[1];
+      if (k >= candidates.length) {
+        // 采样点略少于池子时，在原点附近做小抖动复用，保持字形轮廓不膨胀。
+        px += (rnd() - 0.5) * pick[4] * 0.55;
+        py += (rnd() - 0.5) * pick[4] * 0.55;
+      }
+      position[k * 3] = (px - canvasW / 2) * scale;
+      position[k * 3 + 1] = -(py - canvasH / 2) * scale;
+      position[k * 3 + 2] = (rnd() - 0.5) * 0.045;
+      normX[k] = pick[2];
+      sizes[k] = 0.78 + rnd() * 0.42 + pick[3] * 0.12;
     }
 
-    return {
-      position: position,
-      scatter: scatter,
-      seeds: seeds,
-      normX: normX,
-      sizes: sizes,
-      count: count,
-      worldW: worldW,
-      worldH: worldH
-    };
+    return { position: position, normX: normX, sizes: sizes, worldW: worldW };
   }
 
   var VERTEX = [
     'precision highp float;',
-    'attribute vec3 aScatter;',
+    'attribute vec3 aTo;',
+    'attribute vec3 aBurst;',
     'attribute float aSeed;',
     'attribute float aNormX;',
+    'attribute float aPrevNormX;',
     'attribute float aSize;',
-    'uniform float uTime,uGather,uDisperse,uProgress,uPixel;',
-    'varying float vFill,vFade,vAlpha,vSeed;',
+    'uniform float uTime,uMorph,uProgress,uPrevProgress,uPixel;',
+    'varying float vFill,vFade,vAlpha,vSeed,vSpark;',
     'void main(){',
-    '  float g = clamp(uGather, 0.0, 1.0);',
-    '  float eg = 1.0 - pow(1.0 - g, 3.0);',
-    '  float disp = clamp(uDisperse, 0.0, 1.0);',
-    '  float ed = disp * disp * (3.0 - 2.0 * disp);',
-    '  float rot = (1.0 - eg) * (0.75 + aSeed * 1.35) + ed * 1.55;',
-    '  float c = cos(rot), s = sin(rot);',
-    '  vec2 sc = mat2(c, -s, s, c) * aScatter.xy;',
-    '  vec3 target = position;',
-    '  target.z += (aSeed - 0.5) * 0.055;',
-    '  vec3 pos = mix(vec3(sc, target.z), target, eg);',
-    '  pos = mix(pos, vec3(sc, target.z + 0.14), ed);',
-    '  float flight = sin(clamp(eg, 0.0, 1.0) * 3.14159265) * (1.0 - ed);',
-    '  pos.x += cos(aSeed * 6.2831853 + uTime * 1.55) * flight * 0.075;',
-    '  pos.y += sin(aSeed * 6.2831853 + uTime * 1.55) * flight * 0.075;',
-    '  pos.y += ed * (0.06 + aSeed * 0.20);',
-    '  float settle = eg * (1.0 - ed);',
-    '  pos.x += sin(uTime * (0.35 + aSeed * 0.55) + aSeed * 17.0) * 0.004 * settle;',
-    '  pos.y += sin(uTime * (0.55 + aSeed * 0.80) + aSeed * 11.0) * 0.005 * settle;',
+    '  float delay = aSeed * 0.16;',
+    '  float t = clamp((uMorph - delay) / max(0.001, 1.0 - delay), 0.0, 1.0);',
+    '  float s = t * t * (3.0 - 2.0 * t);',
+    '  float env = sin(3.14159265 * clamp(t / 0.92, 0.0, 1.0));',
+    '  env = pow(max(env, 0.0), 1.15);',
+    // 只在飞行途中旋转；t=1 必须精确回到 aTo 字形，不能再带旋转偏移。
+    '  float swirl = (aSeed - 0.5) * 2.8 * sin(3.14159265 * t);',
+    '  float c = cos(swirl), sn = sin(swirl);',
+    '  vec2 base = mix(position.xy, aTo.xy, s);',
+    '  vec2 rot = mat2(c, -sn, sn, c) * base;',
+    '  vec3 pos = vec3(rot.x, rot.y, mix(position.z, aTo.z, s));',
+    '  pos += aBurst * env;',
+    '  pos.x += sin(uTime * 2.1 + aSeed * 6.2831) * 0.045 * env;',
+    '  pos.y += cos(uTime * 1.7 + aSeed * 9.13) * 0.045 * env;',
+    '  pos.z += (aSeed - 0.5) * 0.22 * env;',
+    '  float settled = smoothstep(0.9, 1.0, uMorph);',
+    '  pos.x += sin(uTime * (0.35 + aSeed * 0.55) + aSeed * 17.0) * 0.0055 * settled;',
+    '  pos.y += cos(uTime * (0.5 + aSeed * 0.8) + aSeed * 11.0) * 0.0065 * settled;',
+    '  float oldFill = 1.0 - smoothstep(uPrevProgress - 0.05, uPrevProgress + 0.065, aPrevNormX);',
+    '  float newFill = 1.0 - smoothstep(uProgress - 0.05, uProgress + 0.065, aNormX);',
+    '  float blendFill = smoothstep(0.52, 0.9, uMorph);',
+    '  float fill = mix(oldFill, newFill, blendFill);',
+    '  float flare = (1.0 - smoothstep(0.0, 0.075, abs(aNormX - uProgress))) * step(0.001, uProgress) * blendFill;',
     '  float tw = 0.84 + 0.16 * sin(uTime * (1.25 + aSeed * 0.9) + aSeed * 23.0);',
-    '  float fill = 1.0 - smoothstep(uProgress - 0.05, uProgress + 0.065, aNormX);',
-    '  float flare = (1.0 - smoothstep(0.0, 0.075, abs(aNormX - uProgress))) * step(0.001, uProgress);',
+    '  vSpark = env;',
     '  vSeed = aSeed;',
-    '  vFade = (1.0 - ed) * tw;',
-    '  vFill = clamp(fill + flare * 0.55, 0.0, 1.0);',
-    '  vAlpha = mix(0.48, 1.0, fill) + flare * 0.40;',
+    '  vFade = tw;',
+    '  vFill = clamp(fill + flare * 0.5 + env * 0.42, 0.0, 1.0);',
+    '  vAlpha = mix(0.60, 1.0, fill) + flare * 0.30 + env * 0.34;',
     '  vec4 mv = modelViewMatrix * vec4(pos, 1.0);',
     '  float dist = max(0.8, -mv.z);',
-    '  float sizeBase = (0.95 + aSize * 0.85) * (1.0 + vFill * 0.30 + flare * 0.26);',
-    '  gl_PointSize = clamp(sizeBase * uPixel * (5.0 / dist), 0.8, 6.5);',
+    '  float sizeBase = (1.02 + aSize * 0.88) * (1.0 + vFill * 0.26 + flare * 0.24 + env * 0.2);',
+    '  gl_PointSize = clamp(sizeBase * uPixel * (5.0 / dist), 0.8, 7.2);',
     '  gl_Position = projectionMatrix * mv;',
     '}'
   ].join('\n');
@@ -313,7 +370,7 @@
     'precision highp float;',
     'uniform vec3 uUnsungColor,uSungColor,uFlareColor;',
     'uniform float uOpacity;',
-    'varying float vFill,vFade,vAlpha,vSeed;',
+    'varying float vFill,vFade,vAlpha,vSeed,vSpark;',
     'void main(){',
     '  vec2 p = gl_PointCoord - 0.5;',
     '  float d = length(p);',
@@ -321,19 +378,29 @@
     '  float core = smoothstep(0.5, 0.14, d);',
     '  float halo = smoothstep(0.5, 0.24, d);',
     '  vec3 col = mix(uUnsungColor, uSungColor, vFill);',
-    '  col = mix(col, uFlareColor, vFill * vFill * 0.28);',
-    '  float a = (core * 0.68 + halo * 0.14) * vAlpha * vFade * uOpacity;',
+    '  col = mix(col, uFlareColor, vFill * vFill * 0.26 + vSpark * 0.35);',
+    '  float a = (core * 0.76 + halo * 0.08) * vAlpha * vFade * uOpacity;',
     '  gl_FragColor = vec4(col * (0.72 + vFill * 0.34 + core * 0.18), a);',
     '}'
   ].join('\n');
 
-  function makeMaterial() {
-    return new THREE.ShaderMaterial({
+  function ensurePool() {
+    if (started) return;
+    geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(arrays.from, 3));
+    geometry.setAttribute('aTo', new THREE.BufferAttribute(arrays.to, 3));
+    geometry.setAttribute('aBurst', new THREE.BufferAttribute(arrays.burst, 3));
+    geometry.setAttribute('aSeed', new THREE.BufferAttribute(arrays.seeds, 1));
+    geometry.setAttribute('aNormX', new THREE.BufferAttribute(arrays.normX, 1));
+    geometry.setAttribute('aPrevNormX', new THREE.BufferAttribute(arrays.prevNormX, 1));
+    geometry.setAttribute('aSize', new THREE.BufferAttribute(arrays.sizes, 1));
+    geometry.setDrawRange(0, POOL_SIZE);
+    material = new THREE.ShaderMaterial({
       uniforms: {
         uTime: host.uniforms.uTime,
-        uGather: { value: 0 },
-        uDisperse: { value: 0 },
+        uMorph: { value: 1 },
         uProgress: { value: 0 },
+        uPrevProgress: { value: 0 },
         uOpacity: { value: 1 },
         uPixel: { value: 1.25 },
         uUnsungColor: { value: colorCache.unsung.clone() },
@@ -347,48 +414,92 @@
       depthTest: false,
       blending: THREE.AdditiveBlending
     });
-  }
-
-  function disposeEntry(entry) {
-    if (!entry) return;
-    if (entry.points && entry.points.parent) entry.points.parent.remove(entry.points);
-    if (entry.geometry && typeof entry.geometry.dispose === 'function') entry.geometry.dispose();
-    if (entry.mat && typeof entry.mat.dispose === 'function') entry.mat.dispose();
-    entry.points = null;
-    entry.mat = null;
-    entry.geometry = null;
-  }
-
-  function buildEntry(line, lineIndex, gatherStart) {
-    var text = String(line && line.text || '').trim();
-    if (!text) return null;
-    var sampled = sampleGlyphs(text, lineIndex + 1);
-    if (!sampled) return null;
-    var geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(sampled.position, 3));
-    geometry.setAttribute('aScatter', new THREE.BufferAttribute(sampled.scatter, 3));
-    geometry.setAttribute('aSeed', new THREE.BufferAttribute(sampled.seeds, 1));
-    geometry.setAttribute('aNormX', new THREE.BufferAttribute(sampled.normX, 1));
-    geometry.setAttribute('aSize', new THREE.BufferAttribute(sampled.sizes, 1));
-    var mat = makeMaterial();
-    applyColors({ mat: mat });
-    var points = new THREE.Points(geometry, mat);
+    points = new THREE.Points(geometry, material);
     points.frustumCulled = false;
-    points.renderOrder = 52;
+    points.renderOrder = 53;
     rootGroup.add(points);
-    debug.built += 1;
-    return {
-      line: line,
-      lineIndex: lineIndex,
-      text: text,
-      points: points,
-      geometry: geometry,
-      mat: mat,
-      count: sampled.count,
-      gather: gatherStart ? 1 : 0,
-      disperse: 0,
-      dying: false
-    };
+    started = true;
+    debug.points = POOL_SIZE;
+    debug.drawCount = POOL_SIZE;
+    debug.entries = 1;
+  }
+
+  function writeScatterCloud(target, seed) {
+    var view = viewAt(rootGroup.position.z);
+    var spreadX = Math.max(2.0, view.w * 1.15);
+    var spreadY = Math.max(1.4, view.h * 0.92);
+    var rnd = mulberry32(seed ^ 0x51ED270B);
+    for (var i = 0; i < POOL_SIZE; i++) {
+      var rr = Math.pow(rnd(), 0.58);
+      var ang = rnd() * Math.PI * 2;
+      target[i * 3] = Math.cos(ang) * spreadX * rr;
+      target[i * 3 + 1] = Math.sin(ang) * spreadY * rr;
+      target[i * 3 + 2] = (rnd() - 0.5) * 0.9;
+    }
+  }
+
+  function writeBurst(seed) {
+    var view = viewAt(rootGroup.position.z);
+    var spreadX = Math.max(1.35, view.w * 0.78);
+    var spreadY = Math.max(1.1, view.h * 0.64);
+    var rnd = mulberry32(seed ^ 0x9E3779B9);
+    for (var i = 0; i < POOL_SIZE; i++) {
+      var ang = rnd() * Math.PI * 2;
+      var rr = 0.34 + Math.pow(rnd(), 0.72) * 0.9;
+      arrays.burst[i * 3] = Math.cos(ang) * spreadX * rr;
+      arrays.burst[i * 3 + 1] = Math.sin(ang) * spreadY * rr * 0.86;
+      arrays.burst[i * 3 + 2] = (rnd() - 0.5) * 1.1;
+    }
+  }
+
+  function ensureSeeds(seed) {
+    var rnd = mulberry32(seed ^ 0x1B873593);
+    for (var i = 0; i < POOL_SIZE; i++) arrays.seeds[i] = rnd();
+  }
+
+  function rebuildForLine(line, lineIndex, nextLine, now, resetCloud) {
+    ensurePool();
+    var text = String(line && line.text || '').trim();
+    var seed = hashString(text + '|' + lineIndex + '|' + window.innerWidth + 'x' + window.innerHeight);
+    var sampled = sampleGlyphs(text, lineIndex + 1);
+    if (!sampled) return false;
+
+    var hadLine = active.hasLine && !resetCloud;
+    if (resetCloud || !hadLine) {
+      writeScatterCloud(arrays.from, seed);
+      arrays.prevNormX.fill(1.0);
+      active.prevProgress = 0;
+    } else {
+      // 同一批粒子：上一句字形位置 → 新句目标位置；同时保存上一句逐字进度用于颜色渐变。
+      arrays.from.set(arrays.to);
+      arrays.prevNormX.set(arrays.normX);
+      active.prevProgress = active.progress;
+    }
+    arrays.to.set(sampled.position);
+    arrays.normX.set(sampled.normX);
+    arrays.sizes.set(sampled.sizes);
+    ensureSeeds(seed);
+    writeBurst(seed);
+
+    geometry.attributes.position.needsUpdate = true;
+    geometry.attributes.aTo.needsUpdate = true;
+    geometry.attributes.aBurst.needsUpdate = true;
+    geometry.attributes.aSeed.needsUpdate = true;
+    geometry.attributes.aNormX.needsUpdate = true;
+    geometry.attributes.aPrevNormX.needsUpdate = true;
+    geometry.attributes.aSize.needsUpdate = true;
+
+    active.line = line;
+    active.lineIndex = lineIndex;
+    active.text = text;
+    active.nextLine = nextLine;
+    active.lineEnd = lineEndFor(line, nextLine);
+    active.morph = 0;
+    active.progress = 0;
+    active.hasLine = true;
+    morphCycle += 1;
+    builtCount += 1;
+    return true;
   }
 
   function lineEndFor(line, nextLine) {
@@ -421,13 +532,8 @@
         var wt = Number(words[w].t) || 0;
         var wd = Math.max(0.08, Number(words[w].d) || 0.35);
         var fracW = charCounts[w] / Math.max(1, total);
-        if (now >= wt + wd) {
-          acc += fracW;
-          continue;
-        }
-        if (now >= wt) {
-          acc += fracW * clamp((now - wt) / wd, 0, 1);
-        }
+        if (now >= wt + wd) { acc += fracW; continue; }
+        if (now >= wt) acc += fracW * clamp((now - wt) / wd, 0, 1);
         break;
       }
       return clamp(acc, 0, 1);
@@ -436,27 +542,48 @@
     return clamp((now - start) / Math.max(0.2, end - start), 0, 1);
   }
 
-  function clearAll() {
-    if (active) disposeEntry(active);
-    active = null;
-    for (var i = 0; i < dying.length; i++) disposeEntry(dying[i]);
-    dying = [];
+  function resetAll() {
     lastBuildKey = '';
     lastLineIndex = -1;
     lastLineText = '';
+    active.hasLine = false;
+    active.line = null;
+    active.lineIndex = -1;
+    active.text = '';
+    active.morph = 1;
+    active.progress = 0;
+    active.prevProgress = 0;
+    setDomHidden(false);
   }
 
   function update(dt) {
     try {
+      styleChecked = true;
+      if (!styleOn()) {
+        if (points) points.visible = false;
+        setDomHidden(false);
+        debug.line = '';
+        debug.lineIndex = -1;
+        debug.morph = 1;
+        debug.gather = 1;
+        debug.entries = 0;
+        debug.built = 0;
+        return debug;
+      }
+
       dt = clamp(dt, 0, 0.12);
       var lines = Array.isArray(window.lyricsLines) ? window.lyricsLines : [];
       var token = typeof window.trackSwitchToken !== 'undefined' ? window.trackSwitchToken : 0;
-      if (token !== lastToken) {
+      var tokenChanged = token !== lastToken;
+      if (tokenChanged) {
         lastToken = token;
-        clearAll();
+        resetAll();
         forceRebuild = true;
       }
+
       refreshColors();
+      ensurePool();
+      points.visible = true;
 
       var now = host.state ? Number(host.state.positionSec) || 0 : 0;
       var idx = -1;
@@ -467,94 +594,76 @@
       var line = idx >= 0 ? lines[idx] : null;
       var nextLine = idx >= 0 ? lines[idx + 1] : null;
       if (line && !String(line.text || '').trim()) line = null;
-      if (line) {
-        var end = lineEndFor(line, nextLine);
-        if (now > end + 0.9) line = null;
-      }
 
       if (forceRebuild) {
         forceRebuild = false;
-        if (active) {
-          disposeEntry(active);
-          active = null;
+        if (line) {
+          resetAll();
+          var resetText = String(line.text || '').trim();
+          rebuildForLine(line, idx, nextLine, now, true);
+          lastBuildKey = idx + '|' + resetText + '|' + window.innerWidth + 'x' + window.innerHeight;
+          lastLineIndex = idx;
+          lastLineText = resetText;
+        } else {
+          // 没歌词：保留隐藏状态。
+          points.visible = false;
         }
-        lastBuildKey = '';
       }
 
       if (line) {
         var text = String(line.text || '').trim();
         var buildKey = idx + '|' + text + '|' + window.innerWidth + 'x' + window.innerHeight;
         if (buildKey !== lastBuildKey) {
-          if (active) {
-            active.dying = true;
-            active.disperse = 0;
-            dying.push(active);
-            active = null;
-          }
-          active = buildEntry(line, idx, false);
+          rebuildForLine(line, idx, nextLine, now, tokenChanged || !active.hasLine);
           lastBuildKey = buildKey;
           lastLineIndex = idx;
           lastLineText = text;
         }
-      } else if (active) {
-        active.dying = true;
-        active.disperse = 0;
-        dying.push(active);
-        active = null;
-        lastBuildKey = '';
+        active.nextLine = nextLine;
+        active.lineEnd = lineEndFor(line, nextLine);
+        active.progress = progressForLine(line, nextLine, now);
+      } else if (active.hasLine) {
+        // 间奏：不销毁粒子，只让当前字慢慢淡出；下一句进来时同一批粒子再从原位打散重组。
+        active.progress = active.progress;
+        active.nextLine = null;
       }
 
-      var dprApprox = host.rendererPixelRatio
-        || (host.uniforms && host.uniforms.uPixel ? Math.max(0.8, host.uniforms.uPixel.value / 2.1) : 1);
-      var particlePixel = dprApprox * 1.0;
-      var totalPoints = 0;
-      var totalDraw = 0;
+      // 粒子字沿用 380 的像素尺度再收一点（dpr * 0.84）：host.uniforms.uPixel 是星河专用的
+      // dpr * 2.1，直接拿来会把组字点画成 2 倍大，字会糊成光团。
+      var particlePixel = (Number(host.rendererPixelRatio) || Number(window.devicePixelRatio) || 1.0) * 0.84;
 
-      if (active) {
-        active.gather = Math.min(1, active.gather + dt / 0.46);
-        active.mat.uniforms.uGather.value = active.gather;
-        active.mat.uniforms.uDisperse.value = 0;
-        active.mat.uniforms.uProgress.value = progressForLine(active.line, nextLine, now);
-        active.mat.uniforms.uPixel.value = particlePixel;
-        active.mat.uniforms.uOpacity.value = 1;
-        totalPoints += active.count;
-        totalDraw += active.geometry ? active.geometry.attributes.position.count : 0;
+      if (active.hasLine) {
+        active.morph = Math.min(1, active.morph + dt / MORPH_DURATION);
       }
-
-      for (var d = dying.length - 1; d >= 0; d--) {
-        var e = dying[d];
-        e.disperse = Math.min(1, e.disperse + dt / 0.34);
-        e.gather = 1;
-        if (e.mat && e.mat.uniforms) {
-          e.mat.uniforms.uGather.value = 1;
-          e.mat.uniforms.uDisperse.value = e.disperse;
-          e.mat.uniforms.uProgress.value = 0;
-          e.mat.uniforms.uPixel.value = particlePixel;
-          e.mat.uniforms.uOpacity.value = 1;
-        }
-        totalPoints += e.count;
-        totalDraw += e.geometry ? e.geometry.attributes.position.count : 0;
-        if (e.disperse >= 1) {
-          disposeEntry(e);
-          dying.splice(d, 1);
-        }
+      var opacity = 1;
+      if (active.hasLine && !line && now > active.lineEnd + 0.6) {
+        opacity = clamp(1 - (now - active.lineEnd - 0.6) / 0.5, 0, 1);
       }
+      if (!active.hasLine) opacity = 0;
 
-      debug.points = totalPoints;
-      debug.drawCount = totalDraw;
-      debug.line = active ? active.text : '';
-      debug.lineIndex = active ? active.lineIndex : -1;
-      debug.gather = active ? active.gather : 0;
-      debug.entries = (active ? 1 : 0) + dying.length;
+      material.uniforms.uMorph.value = active.morph;
+      material.uniforms.uProgress.value = active.progress;
+      material.uniforms.uPrevProgress.value = active.prevProgress;
+      material.uniforms.uPixel.value = particlePixel;
+      material.uniforms.uOpacity.value = opacity;
+      points.visible = active.hasLine && opacity > 0.01;
+
+      var domShouldHide = active.hasLine && opacity > 0.02;
+      setDomHidden(domShouldHide);
+
+      debug.line = active.hasLine ? active.text : '';
+      debug.lineIndex = active.hasLine ? active.lineIndex : -1;
+      debug.morph = active.morph;
+      debug.gather = active.morph;
+      debug.cycle = morphCycle;
+      debug.built = builtCount;
+      debug.entries = active.hasLine ? 1 : 0;
       debug.error = '';
-      if (document.documentElement) {
-        if (active) document.documentElement.classList.add('pl-particle-on');
-        else document.documentElement.classList.remove('pl-particle-on');
-      }
       return debug;
     } catch (err) {
       debug.error = String(err && err.stack || err);
-      if (document.documentElement) document.documentElement.classList.remove('pl-particle-on');
+      setDomHidden(false);
+      if (points) points.visible = false;
       return debug;
     }
   }
@@ -567,11 +676,14 @@
     update: update,
     debugState: function () {
       return {
+        style: host.fx && host.fx.lyricStyle || 'classic',
         points: debug.points,
         drawCount: debug.drawCount,
         line: debug.line,
         lineIndex: debug.lineIndex,
+        morph: debug.morph,
         gather: debug.gather,
+        cycle: debug.cycle,
         entries: debug.entries,
         built: debug.built,
         error: debug.error,

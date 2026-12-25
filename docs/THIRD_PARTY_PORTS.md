@@ -25,3 +25,20 @@
   - WebView 承载需要 JavaScript 与 `androidx.webkit:webkit`（项目已有依赖，未新增第三方依赖）。
 
 AGPL-3.0 全文见 Mineradio-paused 仓库 `docs/licenses/AGPL-3.0.txt`。
+
+## Folia 前排主题与「流光」粒子打散重组（381 新增）
+
+- **来源与许可**：视觉语言参考 `chthollyphile/folia-major`（AGPL-3.0）公开仓库的 README/预览图与主题特征，以及 Mineradio-paused（AGPL-3.0）的「流光」舞台桥接；**未复制 Folia 上游 `src/components/visualizer/{fume,cadenza,cappella,partita}` 源码、组件或头像资源**，新增主题的 DOM/CSS/JS 为 YGComic 独立实现。
+- **新增文件**：
+  - `app/src/main/assets/liuguang/js/19-folia-themes.js`、`app/src/main/assets/liuguang/css/folia-themes.css`：在同一个 WebView 舞台、同一份歌词数据与封面调色板上实现 Folia 前排 4 个主题——
+    - 浮名 `fume`：文章/杂志版面，hero/body 段落，镜头推近当前句块，相邻虚化；
+    - 心象 `cadenza`：散字如云，逐字从外侧模糊收拢，旧句漂远淡出，当前词高亮；
+    - 群唱 `cappella`：聊天气泡栈，左右交替头像、时间戳、当前句气泡放大与逐词点亮；
+    - 云阶 `partita`：一行拆 1–3 个阶梯 chunk，左右发光引导线与步号，弹簧横移入场，上一句保留残影；
+    - 主题不写新歌词逻辑，歌词行/词时间、译文、封面调色板与 `?style=` 切换仍走 `host-shim.js`/`host-boot.js`/`StageLiuguangWebView.kt`。
+  - `LyricEffects.kt` 新增 `FOLIA_FUME/FOLIA_CADENZA/FOLIA_CAPPELLA/FOLIA_PARTITA`（特效枚举 18 → 22）；`LyricsScreen.kt` 四个新分支统一进入 `LiuguangPortStage(style=..., styleLabel=...)`；`StageLiuguangWebView.kt` 增加 `style` 白名单（`classic/fume/cadenza/cappella/partita`）、舞台 URL `?style=`、`setTrackInfo(title, artist)` 与按主题的不可用文案。
+- **「流光」粒子歌词 381 重写**（`js/18-particle-lyrics.js`）：
+  - 不再使用 380「旧句散开销毁 + 新句新建点云」的两套粒子；改为固定 `POOL_SIZE = 6400` 的单粒子池 `THREE.Points` + 单 `ShaderMaterial`。
+  - 换句时把上一句字形坐标写入 `position`（起点），新句字形采样写入 `aTo` 终点；顶点着色器按 `aSeed` 错开延迟，沿 `smoothstep` 插值并叠加只存在于飞行中段（`sin(πt)`）的旋涡与 `aBurst` 径向甩出，最终 `t=1` 精确落回新句字形，形成连续的「字 → 打散 → 重组 → 再打散 → 再重组」。
+  - 字形采样改为按字形像素面积计算等距网格（而不是随机抽像素），每行最多 4 字、最多 4 行的自动折行，128px Canvas 600 字重逐字采样；粒子像素尺度使用 `dpr * 0.84`（`host.uniforms.uPixel` 的 dpr×2.1 是星河专用，直接复用会糊成光团）；粒子颜色新旧进度按 `uMorph` 在旧句已唱进度与新句逐词进度间融合，换行不丢高亮。
+  - 非 `classic` 样式时 18 号脚本自动隐藏该粒子池，由 `19-folia-themes.js` 接管舞台；Folia 原版「流光」仍是 DOM 文字（16 号脚本），本粒子组字为 YGComic 自有增强，不属于 Folia 原版视觉。

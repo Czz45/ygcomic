@@ -120,8 +120,11 @@ private class LiuguangNativeBridge(
 private class LiuguangWebViewController(
     private val onReadyState: (Boolean) -> Unit,
     private val onErrorState: (String) -> Unit,
+    private val style: String = "classic",
 ) {
     private var webView: WebView? = null
+    private val lyricStyle = style.takeIf { it == "fume" || it == "cadenza" || it == "cappella" || it == "partita" } ?: "classic"
+    private val stageUrl = if (lyricStyle == "classic") LIUGUANG_BASE_URL else "$LIUGUANG_BASE_URL?style=$lyricStyle"
     private val policy = LiuguangStagePolicy(onRuntimeError = onErrorState)
     private val pending = ArrayList<String>()
     /** ready 前也必须保留的最新歌词/调色板/播放状态，避免被 30Hz 进度队列挤掉导致空白。 */
@@ -157,7 +160,7 @@ private class LiuguangWebViewController(
                 "LiuguangNative",
             )
             webView = this
-            loadUrl(LIUGUANG_BASE_URL)
+            loadUrl(stageUrl)
         }
     }
 
@@ -220,6 +223,12 @@ private class LiuguangWebViewController(
     fun setPalette(json: String) =
         eval("LiuguangBridge.setPalette(${LiuguangBridgePayload.quote(json)})", "palette")
 
+    fun setTrackInfo(title: String, artist: String) =
+        eval(
+            "LiuguangBridge.setTrackInfo(${LiuguangBridgePayload.quote(title)},${LiuguangBridgePayload.quote(artist)})",
+            "trackInfo",
+        )
+
     suspend fun runPositionLoop(onPosition: () -> Unit) = policy.runPositionLoop(onPosition)
 
     fun dispose() {
@@ -251,14 +260,17 @@ fun LiuguangPortStage(
     durationMs: Long = 0L,
     trackTitle: String = "",
     trackArtist: String = "",
+    style: String = "classic",
+    styleLabel: String = "流光",
 ) {
     val idx = curIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
     val readyState = remember { mutableStateOf(false) }
     val errorState = remember { mutableStateOf<String?>(null) }
-    val controller = remember {
+    val controller = remember(style) {
         LiuguangWebViewController(
             onReadyState = { readyState.value = it },
             onErrorState = { errorState.value = it },
+            style = style,
         )
     }
     val trackKey = remember(lines, durationMs, trackTitle) {
@@ -276,6 +288,7 @@ fun LiuguangPortStage(
     }
     LaunchedEffect(controller, trackKey, lyricsJson) { controller.setLyrics(lyricsJson) }
     LaunchedEffect(controller, paletteJson) { controller.setPalette(paletteJson) }
+    LaunchedEffect(controller, trackTitle, trackArtist) { controller.setTrackInfo(trackTitle, trackArtist) }
 
     Box(
         modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onSeek(idx) } }
@@ -303,7 +316,7 @@ fun LiuguangPortStage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        "流光舞台暂不可用",
+                        "${styleLabel}舞台暂不可用",
                         style = MiuixTheme.textStyles.title4,
                         color = MiuixTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,

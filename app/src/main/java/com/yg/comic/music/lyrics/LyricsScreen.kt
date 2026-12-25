@@ -425,6 +425,27 @@ private fun LyricsStageHost(
             LyricEffect.LIUGUANG -> LiuguangPortStage(
                 lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
                 playing, durationMs, trackTitle, trackArtist,
+                style = "classic", styleLabel = "流光",
+            )
+            LyricEffect.FOLIA_FUME -> LiuguangPortStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+                style = "fume", styleLabel = "浮名",
+            )
+            LyricEffect.FOLIA_CADENZA -> LiuguangPortStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+                style = "cadenza", styleLabel = "心象",
+            )
+            LyricEffect.FOLIA_CAPPELLA -> LiuguangPortStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+                style = "cappella", styleLabel = "群唱",
+            )
+            LyricEffect.FOLIA_PARTITA -> LiuguangPortStage(
+                lines, curIndex, posProvider, onSeek, cover, isWide, Modifier.fillMaxSize(),
+                playing, durationMs, trackTitle, trackArtist,
+                style = "partita", styleLabel = "云阶",
             )
         }
     }

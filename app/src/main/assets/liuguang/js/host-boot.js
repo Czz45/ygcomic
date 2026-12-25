@@ -82,6 +82,9 @@
     if (window.LiuguangParticleLyrics && typeof window.LiuguangParticleLyrics.update === 'function') {
       window.LiuguangParticleLyrics.update(dt);
     }
+    if (window.LiuguangFoliaThemes && typeof window.LiuguangFoliaThemes.update === 'function') {
+      window.LiuguangFoliaThemes.update(dt);
+    }
     var river = host.stageLyrics.starRiver;
     if (river && river.material && river.material.uniforms && fx.lyricGlowParticles !== false
         && fx.preset !== SKULL_PRESET_INDEX) {
@@ -117,10 +120,16 @@
       try { host.setFx(parse(json)); }
       catch (err) { reportError('setFx: ' + err); }
     },
+    setTrackInfo: function (title, artist) {
+      try { host.setTrackInfo(title, artist); }
+      catch (err) { reportError('setTrackInfo: ' + err); }
+    },
     debugState: function () {
       return {
         lineCount: window.lyricsLines.length,
         position: host.state.positionSec,
+        lyricStyle: fx.lyricStyle || 'classic',
+        trackTitle: host.state.trackTitle || '',
         token: window.trackSwitchToken,
         error: webglError || window.__foliaLastError || '',
         hasStarRiver: !!host.stageLyrics.starRiver,
@@ -136,6 +145,8 @@
           ? renderer.info.render.points : -1,
         particleLyrics: window.LiuguangParticleLyrics && window.LiuguangParticleLyrics.debugState
           ? window.LiuguangParticleLyrics.debugState() : null,
+        foliaTheme: window.LiuguangFoliaThemes && window.LiuguangFoliaThemes.debugState
+          ? window.LiuguangFoliaThemes.debugState() : null,
         words: typeof window.__mineradioFoliaWords === 'function' ? window.__mineradioFoliaWords() : []
       };
     }

@@ -79,13 +79,23 @@ class LyricEffectMathTest {
     }
 
     @Test
-    fun all_eighteen_effects_have_unique_keys_and_labels() {
-        assertEquals(18, LyricEffect.entries.size)
-        assertEquals(18, LyricEffect.entries.map { it.key }.toSet().size)
-        assertEquals(18, LyricEffect.entries.map { it.label }.toSet().size)
+    fun all_twenty_two_effects_have_unique_keys_and_labels() {
+        // 381：新增 Folia 浮名 / 心象 / 群唱 / 云阶四个前排主题。
+        assertEquals(22, LyricEffect.entries.size)
+        assertEquals(22, LyricEffect.entries.map { it.key }.toSet().size)
+        assertEquals(22, LyricEffect.entries.map { it.label }.toSet().size)
         assertEquals(LyricEffect.FROSTED_SCROLL, LyricEffect.byKey(null))
         assertEquals(LyricEffect.FROSTED_SCROLL, LyricEffect.byKey("nope"))
         assertEquals(LyricEffect.VINYL, LyricEffect.byKey("vinyl"))
         assertEquals(LyricEffect.LIUGUANG, LyricEffect.byKey("liuguang"))
+        assertEquals(LyricEffect.FOLIA_FUME, LyricEffect.byKey("folia_fume"))
+        assertEquals(LyricEffect.FOLIA_CADENZA, LyricEffect.byKey("folia_cadenza"))
+        assertEquals(LyricEffect.FOLIA_CAPPELLA, LyricEffect.byKey("folia_cappella"))
+        assertEquals(LyricEffect.FOLIA_PARTITA, LyricEffect.byKey("folia_partita"))
+        assertEquals(
+            listOf("浮名", "心象", "群唱", "云阶"),
+            listOf("folia_fume", "folia_cadenza", "folia_cappella", "folia_partita")
+                .map { LyricEffect.byKey(it).label },
+        )
     }
 }
