@@ -1,8 +1,8 @@
 {
   "size": 47041609,
-  "version": "0.1.384",
-  "code": 384,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.384/YGComic-0.1.384-release.apk",
-  "sha256": "c5e6aa991532d00da7694b0afdb421212da4c854d230f10d1495a5b6ed7261d6",
-  "notes": "# YGComic 0.1.384\n\n- 补齐 Folia 前排四主题（浮名 / 心象 / 群唱 / 云阶）缺失的原版背景层与封面桥接：\n  - 默认启用 Folia 原版「隐现」`LatentBackground`：基于封面取色的点阵 + 流体 MeshGradient 背景，随播放/音频脉冲呼吸；同时打包原版通用几何、莫奈、漫游、空、嵌入六种背景核心，可通过 `?bg=` 或桥 `setBackground(mode)` 切换（默认 `latent`）。\n  - 原生侧新增封面传递：把 512px 封面压成 JPEG data URL 传入 WebView；群唱默认封面裁切头像、隐现/莫奈/漫游的封面取色现在都吃真实封面，不再固定占位。\n  - 主题底色改用原生封面调色板的 `deep`，不再只剩 `#09090b` 近纯黑底；`paletteJson` 增加 `deep`，`LiuguangPortStage` 增加 `backgroundMode` 参数（默认 `latent`）。\n- 验证：JVM 单测通过；Release 构建成功；无头 Edge 验证四个主题在隐现背景 + 真实封面下正常渲染，另验证通用 / 莫奈 / 漫游 / 空背景均无运行时报错；尚未在 Android 真机实机验收。\n- 仍有限：Folia 桌面背景设置面板、背景切换过渡层、TTML 和声层未搬；真实音频 FFT 仍由 WebView 侧模拟脉冲替代；`url` 嵌入背景因无图片列表为空。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.383。"
+  "version": "0.1.385",
+  "code": 385,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.385/YGComic-0.1.385-release.apk",
+  "sha256": "69b63cf78bb08c4ce9b54c28fc771a462a40910b9965003604a7f34b34cc9077",
+  "notes": "# YGComic 0.1.385\n\n- 修复「搜索页搜不到首页番茄源」：\n  - 根因：安装源插件时，同步逻辑只从插件 APK 和本体同步了插件包 + 社区精选，漏掉了本体自有的 `fanqie_sources.json`、`fanqie_audio_sources.json`、`qimao_sources.json`。首页番茄推荐是 App 直连 Provider 拉取不依赖书源表，所以能显示；搜索页只搜索数据库里启用的书源，番茄源从未入库，因此搜不到。\n  - 修复：不管装没装源插件，社区精选、番茄小说、番茄听书、七猫小说这几个本体自有源包都会在启动同步时从 App 内置 assets 增量导入；源插件卸载/失效清理时也不会再误删这几个本体源。\n  - 更新后首次启动会自动把番茄 / 番茄听书 / 七猫补进书源表，直接去搜索页搜即可；已有书源和用户的启停状态会保留。\n- 验证：JVM 单测 389 项全部通过（新增插件同步与内置源清理回归测试）；Release 构建成功；APK 已确认打包 `fanqie_sources.json` / `fanqie_audio_sources.json` / `qimao_sources.json`。\n- 签名证书 SHA-256 保持 `3240e5a5457780dbd198563dcad8153d65b711d2e007afa751faa3b74ab30b5a`，可直接覆盖安装 0.1.384。尚未做 Android 真机实测。"
 }
