@@ -1,8 +1,8 @@
 {
-  "size": 55233680,
-  "version": "0.1.393",
-  "code": 393,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.393/YGComic-0.1.393-release.apk",
-  "sha256": "990eb836a56188786db525d0947eb3a26b9249c2a212389df1079da7b5310476",
-  "notes": "0.1.393 测试版\n\n- 短剧数据源改用 GitHub 开源项目 beilunyang/openhongguo（Apache-2.0）：通过红果官方匿名接口获取短剧详情、全量分集（最高 1000 集）与官方 CDN 播放地址；已移除 novel-sound 的第三方中转线路、内置凭据及 GPL 代码\n- 短剧播放改为真正的流媒体：本地 Range 代理 + MP4/CENC 虚拟重建，边下边解密边播，不再整集下载后才能看；首屏约 1–2 秒起播，拖动进度即时跳转\n- 短剧详情加载提速：详情与全量分集并发请求，详情内存缓存 10 分钟，二次进入秒开；评分、标签、演员、热度完整展示\n- openhongguo 暂不可用时自动回退官网匿名前 3 集直链兜底\n- 合规说明：openhongguo 是 Apache-2.0 的非官方 SDK，仍调用红果官方匿名接口，并非官方授权；已移除第三方中转和第三方凭据，风险降低但接口变动/非官方使用风险仍在；仓库新增 THIRD_PARTY_NOTICES.md 与 Apache-2.0 许可文本"
+  "size": 55250064,
+  "version": "0.1.394",
+  "code": 394,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.394/YGComic-0.1.394-release.apk",
+  "sha256": "af3ae1c2d0df9b18d7a502c9ae7a7365ebacefdb0405103aefeae17b5a92cfdc",
+  "notes": "0.1.394 测试版\n\n- 短剧首页新增搜索框：支持按短剧名/题材关键词搜索，键盘搜索键和“搜索”按钮都能触发\n- 新增短剧搜索结果页：双列封面网格，展示封面、集数、热度、标签；搜索接口缺失的封面/热度/标签会在后台自动调轻量详情补全\n- 搜索结果滑到底自动加载更多，跨页重复项自动去重，没有新结果时自动停止，到底显示“已经到底了”；加载失败可点击重试\n- 无封面卡片改为剧名首字占位，不再显示灰底“暂无封面”\n- 点击搜索结果可进入短剧详情和播放，返回后保持原搜索关键词和列表位置"
 }
