@@ -1,8 +1,8 @@
 {
   "size": 55615334,
-  "version": "0.1.399",
-  "code": 399,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.399/YGComic-0.1.399-release.apk",
-  "sha256": "3f8758b36f2a595bfffaf4aae3d98a595d20a1a6e53f99ddb6fa620d1402461b",
-  "notes": "0.1.399 测试版\n\n- 修复酷狗概念版已登录后播放歌曲报「播放参数校验失败（20010）」的问题\n- 取流改为三路回退：概念版新版 128K 免费听授权链（/v1/user_verify → /v1/authorization → /tracker/v5/url）、会员 `/v6/priv_url`、经典 `/v5/url` 兜底\n- 所有酷狗请求补齐平台 Cookie 与 kg-* 请求头，解析并保存服务端 Set-Cookie\n- 实现 `/v5/login_by_token` 刷新登录态：自动补取 vip_token / vip_type / t1，修复「未返回 VIP 凭证」；登录后与进入页面时自动补刷（带 45 秒冷却避免频繁调用）\n- 修正 `/v6/priv_url` 的 vip 字段取账号 vip_type；扫码登录保存 t1，换号时清理旧账号 VIP 字段\n- 账号状态文案改为「已登录 · 128K 免费听已启用（每日仍可领 VIP）」（VIP 凭证就绪时仍显示原提示）\n"
+  "version": "0.1.400",
+  "code": 400,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.400/YGComic-0.1.400-release.apk",
+  "sha256": "fb3e2073a65c82ede9697584d18c22816f0d791c91c26c3626bf7464dc2234cb",
+  "notes": "0.1.400 测试版\n\n- 修复平板番剧/短剧播放页布局错乱：平板竖屏不再拆成左右两栏，首页、详情和播放页统一单列显示\n- 修复平板横屏播放时出现「左侧番剧首页 + 中间播放器 + 右侧信息」三栏的问题：播放时隐藏左侧首页，横屏最多保留播放器 + 信息两栏\n- 平板横屏浏览（未播放）时仍保留左侧列表 + 右侧详情；返回后回到全宽番剧首页\n- 播放页横竖屏旋转只调整尺寸与排列，不重建播放器，播放进度保持"
 }
