@@ -27,7 +27,12 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun ContentTypeTabs(labels: List<String>, selected: String, onSelect: (String) -> Unit) {
+internal fun ContentTypeTabs(
+    labels: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    separatorAfter: String? = null,
+) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()
             .padding(horizontal = 16.dp),
@@ -52,6 +57,13 @@ internal fun ContentTypeTabs(labels: List<String>, selected: String, onSelect: (
                 Spacer(Modifier.height(4.dp))
                 Box(Modifier.size(width = 20.dp, height = 3.dp).clip(RoundedCornerShape(2.dp))
                     .background(if (isSelected) MiuixTheme.colorScheme.primary else Color.Transparent))
+            }
+            if (separatorAfter != null && label == separatorAfter) {
+                Box(
+                    Modifier.padding(horizontal = 2.dp)
+                        .size(width = 1.dp, height = 20.dp)
+                        .background(MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.28f)),
+                )
             }
         }
     }

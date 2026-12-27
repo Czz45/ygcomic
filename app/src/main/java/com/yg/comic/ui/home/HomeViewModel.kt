@@ -619,8 +619,18 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
     private val _audioFeedError = MutableStateFlow("")
     val audioFeedError: StateFlow<String> = _audioFeedError.asStateFlow()
 
+    private val _audioFeedLoadingMore = MutableStateFlow(false)
+    val audioFeedLoadingMore: StateFlow<Boolean> = _audioFeedLoadingMore.asStateFlow()
+
+    private val _audioFeedHasMore = MutableStateFlow(false)
+    val audioFeedHasMore: StateFlow<Boolean> = _audioFeedHasMore.asStateFlow()
+
     private var audioFeedJob: Job? = null
     private var audioFeedLoadedKey: String = ""
+    private var audioFeedPage: Int = 0
+    private var audioFeedSeed: Long = 0L
+    private val _audioFeedAppendError = MutableStateFlow("")
+    val audioFeedAppendError: StateFlow<String> = _audioFeedAppendError.asStateFlow()
 
     /** 听书非番茄源可用分类胶囊（无分类时由 UI 用关键词搜索胶囊兜底） */
     fun audioSourceCategories(src: BookSourceEntity): List<ExploreCategory> =
@@ -649,6 +659,11 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
         if (!force && audioFeedLoadedKey == cacheKey && _audioFeedBooks.value.isNotEmpty()) return
 
         audioFeedJob?.cancel()
+        audioFeedPage = 0
+        audioFeedSeed = System.nanoTime()
+        _audioFeedAppendError.value = ""
+        _audioFeedLoadingMore.value = false
+        _audioFeedHasMore.value = isFanqie
         audioFeedJob = viewModelScope.launch(Dispatchers.IO) {
             _audioFeedLoading.value = true
             _audioFeedError.value = ""
@@ -658,7 +673,9 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
             try {
                 val result: Result<List<SourcedBook>> = runCatching {
                     if (isFanqie) {
-                        HomeFeedHelper.loadFanqieAudioRecommend(cat, 30).map { b -> SourcedBook(b, entity) }
+                        HomeFeedHelper.loadFanqieAudioRecommend(cat, 20, 0, emptySet(), audioFeedSeed)
+                            .map { b -> SourcedBook(b, entity) }
+                            .distinctBy { it.book.bookUrl }
                     } else {
                         val cats = audioSourceCategories(entity)
                         val books: List<SearchBook> = when {
@@ -671,14 +688,72 @@ class HomeViewModel(private val repo: BookRepository) : ViewModel() {
                 }
                 result.onSuccess { list ->
                     _audioFeedBooks.value = list
-                    if (list.isNotEmpty()) audioFeedLoadedKey = cacheKey
-                    else _audioFeedError.value = "「${cat.removePrefix("kw:")}」暂未找到有声书，可换分类或点重试"
+                    if (list.isNotEmpty()) {
+                        audioFeedLoadedKey = cacheKey
+                        _audioFeedHasMore.value = isFanqie
+                    } else {
+                        _audioFeedHasMore.value = false
+                        _audioFeedError.value = "「${cat.removePrefix("kw:")}」暂未找到有声书，可换分类或点重试"
+                    }
                 }.onFailure { e ->
-                    _audioFeedBooks.value = emptyList()
-                    _audioFeedError.value = "听书加载失败：${e.message ?: "网络异常"}"
+                    if (_audioFeedBooks.value.isEmpty()) {
+                        _audioFeedError.value = "听书加载失败：${e.message ?: "网络异常"}"
+                    }
+                    _audioFeedHasMore.value = false
                 }
             } finally {
                 _audioFeedLoading.value = false
+            }
+        }
+    }
+
+    /** 听书「换一批」：保持当前分类但换随机种子重新拉取，保证内容与顺序都变化。 */
+    fun refreshAudioFeed(src: BookSourceEntity?, allSources: List<BookSourceEntity> = enabledSources.value) {
+        loadAudioFeed(src, categoryKey = _audioFeedCat.value, force = true, allSources = allSources)
+    }
+
+    /** 听书列表滑到底部时继续加载下一页（只对番茄听书分页，其它源不重复拉第一页）。 */
+    fun loadMoreAudioFeed(src: BookSourceEntity?, allSources: List<BookSourceEntity> = enabledSources.value) {
+        val isFanqie = src == null || HomeFeedHelper.isFanqieAudioSource(src)
+        if (!isFanqie) return
+        if (_audioFeedLoading.value || _audioFeedLoadingMore.value || !_audioFeedHasMore.value) return
+        if (audioFeedPage >= 24) {
+            _audioFeedHasMore.value = false
+            return
+        }
+        val entity = HomeFeedHelper.fanqieAudioEntity(allSources)
+        val cat = _audioFeedCat.value
+        val existing = _audioFeedBooks.value
+        audioFeedJob = viewModelScope.launch(Dispatchers.IO) {
+            _audioFeedLoadingMore.value = true
+            _audioFeedAppendError.value = ""
+            try {
+                var page = audioFeedPage
+                var merged = existing
+                var loadedAny = false
+                // 某一页被有声过滤后为空时自动再翻一页，最多连续尝试 3 页，避免用户滑到底没反应。
+                for (attempt in 0 until 3) {
+                    if (page >= 24) break
+                    page += 1
+                    val exclude = merged.mapNotNull { sb ->
+                        sb.book.bookUrl.substringAfterLast(":", "").takeIf { it.isNotBlank() }
+                    }.toSet()
+                    val more = HomeFeedHelper.loadFanqieAudioRecommend(cat, 20, page, exclude, audioFeedSeed)
+                        .map { b -> SourcedBook(b, entity) }
+                    val next = (merged + more).distinctBy { it.book.bookUrl }
+                    audioFeedPage = page
+                    if (next.size > merged.size) {
+                        merged = next
+                        _audioFeedBooks.value = merged
+                        loadedAny = true
+                        break
+                    }
+                }
+                _audioFeedHasMore.value = loadedAny && audioFeedPage < 24
+            } catch (e: Exception) {
+                _audioFeedAppendError.value = "加载更多失败，点此重试"
+            } finally {
+                _audioFeedLoadingMore.value = false
             }
         }
     }

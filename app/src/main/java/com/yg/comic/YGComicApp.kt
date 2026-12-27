@@ -9,6 +9,7 @@ import com.yg.comic.sr.SuperResolutionManager
 import com.yg.comic.sr.preload.PreloadSrQueue
 import com.yg.comic.diagnostics.AppDiagnostics
 import com.yg.comic.diagnostics.diagnosticCrashHandler
+import com.yg.comic.music.kugou.KugouCheckinScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +45,8 @@ class YGComicApp : Application() {
         // 装插件→自动接入全部源；未装插件→正常空源，不崩。
         SourcePluginManager.init(this)
         appScope.launch { runCatching { SourcePluginSync.sync(this@YGComicApp, repo) } }
+        // 酷狗概念版：登录后由 WorkManager 每天 00:10 自动领取听歌 + 广告 VIP，未领则当天补跑。
+        appScope.launch { runCatching { KugouCheckinScheduler.ensureScheduled(this@YGComicApp) } }
     }
 
     private fun installCrashLogger() {

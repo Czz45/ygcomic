@@ -14,8 +14,9 @@ import org.json.JSONObject
  */
 object HomeFeedHelper {
 
-    /** 番茄听书分类胶囊（直接作为真实搜索关键词查询有声书，再过滤出有音频的书） */
-    val AUDIO_CATEGORIES = listOf("玄幻", "都市", "悬疑", "武侠", "言情", "历史", "科幻", "古言", "修仙", "现言")
+    /** 番茄听书分类胶囊（直接作为真实搜索关键词查询有声书，再过滤出有音频的书）；首项「推荐」为混合分类推荐流 */
+    val AUDIO_CATEGORIES = listOf("推荐", "玄幻", "都市", "悬疑", "武侠", "言情", "历史", "科幻", "古言", "修仙", "现言")
+    val AUDIO_KEYWORD_CATEGORIES = AUDIO_CATEGORIES.drop(1)
 
     /** 漫画源没有 exploreUrl 时的热门搜索兜底词（真实调该源 search 接口，不放假数据） */
     val COMIC_FALLBACK_KEYWORDS = listOf("热血", "玄幻", "恋爱", "古风", "悬疑", "冒险", "奇幻", "校园")
@@ -48,8 +49,14 @@ object HomeFeedHelper {
      * 368 合并：直接走 [FanqieAudioProvider.recommendBooks]（推荐榜 + 热榜 / 分类搜，内部已用 toneinfo 过滤有声书），
      * bookUrl 的 `fya:r:...` / `fya:t:...` 原样透传。
      */
-    suspend fun loadFanqieAudioRecommend(category: String?, limit: Int = 30): List<SearchBook> =
-        FanqieAudioProvider.recommendBooks(category, limit)
+    suspend fun loadFanqieAudioRecommend(
+        category: String?,
+        limit: Int = 30,
+        page: Int = 0,
+        excludeNovelIds: Set<String> = emptySet(),
+        seed: Long = System.nanoTime(),
+    ): List<SearchBook> =
+        FanqieAudioProvider.recommendBooks(category, limit, page, excludeNovelIds, seed)
 
     /** 解析 Legado exploreUrl 分类（与 HomeViewModel 同规则），供胶囊分类栏使用。 */
     fun parseExploreCategories(json: String): List<ExploreCategory> = try {

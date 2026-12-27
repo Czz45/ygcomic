@@ -20,6 +20,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Base64
+import java.util.Collections
+import java.util.Random
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -498,29 +501,155 @@ object FanqieAudioProvider : SourceProvider {
      * 且只挑选经 toneinfo 确认含 `audio_tones` 或 `tts_tones` 的书。
      * category 传 null 表示默认推荐流；传分类名（如「玄幻」「悬疑」）则按分类搜书并筛有声版本。
      */
-    suspend fun recommendBooks(category: String? = null, limit: Int = 30): List<SearchBook> =
-        withContext(Dispatchers.IO) { recommendBooksImpl(category, limit) }
+    suspend fun recommendBooks(
+        category: String? = null,
+        limit: Int = 30,
+        page: Int = 0,
+        excludeNovelIds: Set<String> = emptySet(),
+        seed: Long = System.nanoTime(),
+    ): List<SearchBook> =
+        withContext(Dispatchers.IO) { recommendBooksImpl(category, limit, page.coerceAtLeast(0), excludeNovelIds, seed) }
 
-    private suspend fun recommendBooksImpl(category: String?, limit: Int): List<SearchBook> = coroutineScope {
+    /** 官方 App 听书搜索（tab_type=2）的翻页游标：key = "关键词#页码" → 该页需要的 passback。 */
+    private val appSearchPassback = ConcurrentHashMap<String, String>()
+    private val appSearchNoMore = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /** 「推荐」混排池：每页取 5 个词各拉一页官方听书搜索，跨页不重复。 */
+    private val AUDIO_APP_KEYWORDS = listOf(
+        "玄幻", "东方玄幻", "传统玄幻", "玄幻脑洞", "异世", "高武",
+        "都市", "都市修真", "都市异能", "都市日常", "商战", "赘婿",
+        "悬疑", "悬疑灵异", "灵异", "民间故事", "规则怪谈", "盗墓",
+        "武侠", "传统武侠", "江湖", "仙侠",
+        "言情", "现代言情", "古代言情", "甜宠", "豪门", "娱乐圈",
+        "历史", "历史古代", "穿越", "大唐", "三国", "宋朝",
+        "科幻", "科幻末世", "末日", "星际", "进化", "废土",
+        "古言", "古言脑洞", "宫斗", "宅斗", "种田",
+        "修仙", "修真", "洪荒", "西游", "封神",
+        "现言", "校园", "青春", "职场", "神医", "逆袭", "反派", "女配", "穿书", "玄学", "御兽", "游戏", "体育", "脑洞", "系统", "重生",
+    )
+
+    /** 分类胶囊专属搜索词：点「悬疑」时只混入悬疑/灵异/民间故事等同分类关键词，不跨到别的题材。 */
+    private val AUDIO_CATEGORY_KEYWORDS = mapOf(
+        "玄幻" to listOf("玄幻", "东方玄幻", "传统玄幻", "玄幻脑洞", "异世", "高武"),
+        "都市" to listOf("都市", "都市修真", "都市异能", "都市日常", "商战", "赘婿"),
+        "悬疑" to listOf("悬疑", "悬疑灵异", "灵异", "民间故事", "规则怪谈", "盗墓"),
+        "武侠" to listOf("武侠", "传统武侠", "江湖", "仙侠"),
+        "言情" to listOf("言情", "现代言情", "古代言情", "甜宠", "豪门", "娱乐圈"),
+        "历史" to listOf("历史", "历史古代", "穿越", "大唐", "三国", "宋朝"),
+        "科幻" to listOf("科幻", "科幻末世", "末日", "星际", "进化", "废土"),
+        "古言" to listOf("古言", "古代言情", "古言脑洞", "宫斗", "宅斗", "种田"),
+        "修仙" to listOf("修仙", "仙侠", "修真", "洪荒", "西游", "封神"),
+        "现言" to listOf("现言", "现代言情", "甜宠", "豪门", "娱乐圈", "校园"),
+    )
+
+    private data class AppSearchPage(val books: List<JSONObject>, val hasMore: Boolean, val passback: String)
+
+    private fun fetchOfficialAudioSearchPage(keyword: String, page: Int, cursor: String): AppSearchPage? {
+        val body = runCatching { FanqieAppClient.searchTab(keyword, 2, page, cursor) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val tabs = root.optJSONArray("search_tabs") ?: return null
+        var audioTab: JSONObject? = null
+        for (i in 0 until tabs.length()) {
+            val t = tabs.optJSONObject(i) ?: continue
+            if (t.optInt("tab_type") == 2) audioTab = t
+        }
+        val tab = audioTab ?: return null
+        val books = ArrayList<JSONObject>()
+        val data = tab.optJSONArray("data")
+        if (data != null) for (i in 0 until data.length()) {
+            val cell = data.optJSONObject(i) ?: continue
+            val bd = cell.optJSONArray("book_data")
+            if (bd != null) {
+                for (j in 0 until bd.length()) bd.optJSONObject(j)?.let { books += it }
+            } else if (cell.optString("book_id").isNotBlank()) {
+                books += cell
+            }
+        }
+        return AppSearchPage(books, tab.optBoolean("has_more"), tab.optString("passback"))
+    }
+
+    /** 按「关键词 + 第几页」取官方听书搜索；需要翻到第 N 页时会自动从第 0 页补齐 passback 链。 */
+    private fun officialAudioSearch(keyword: String, page: Int): List<JSONObject> {
+        val kw = keyword.trim()
+        if (kw.isBlank() || page < 0) return emptyList()
+        for (p in 0 until page) {
+            if ("$kw#${p + 1}" in appSearchNoMore) return emptyList()
+            val cursor = appSearchPassback["$kw#$p"].orEmpty()
+            val res = fetchOfficialAudioSearchPage(kw, p, cursor) ?: return emptyList()
+            val next = res.passback
+            if (!res.hasMore || next.isBlank()) {
+                appSearchNoMore.add("$kw#${p + 1}")
+                return emptyList()
+            }
+            appSearchPassback["$kw#${p + 1}"] = next
+            Thread.sleep(200)
+        }
+        if ("$kw#$page" in appSearchNoMore) return emptyList()
+        val cursor = appSearchPassback["$kw#$page"].orEmpty()
+        val res = fetchOfficialAudioSearchPage(kw, page, cursor) ?: return emptyList()
+        if (res.hasMore && res.passback.isNotBlank()) {
+            appSearchPassback["$kw#${page + 1}"] = res.passback
+        } else {
+            appSearchNoMore.add("$kw#${page + 1}")
+        }
+        return res.books
+    }
+
+    private fun keywordBatchForPage(category: String, page: Int, seed: Long): List<Pair<String, Int>> {
+        val isRecommend = category.isEmpty() || category == "推荐" || category == "精选"
+        if (isRecommend) {
+            val pool = AUDIO_APP_KEYWORDS.toMutableList().also { Collections.shuffle(it, Random(seed)) }
+            val perPage = 5
+            return (0 until perPage).map { i ->
+                val idx = page * perPage + i
+                pool[idx % pool.size] to (idx / pool.size)
+            }
+        }
+        val pool = AUDIO_CATEGORY_KEYWORDS[category]?.takeIf { it.isNotEmpty() } ?: listOf(category)
+        val perPage = 2
+        return (0 until perPage).map { i ->
+            val idx = page * perPage + i
+            pool[idx % pool.size] to (idx / pool.size)
+        }
+    }
+
+    private suspend fun recommendBooksImpl(
+        category: String?,
+        limit: Int,
+        page: Int = 0,
+        excludeNovelIds: Set<String> = emptySet(),
+        seed: Long = System.nanoTime(),
+    ): List<SearchBook> = coroutineScope {
         val target = limit.coerceIn(1, 60)
         val cat = category?.trim().orEmpty()
         val candidates = LinkedHashMap<String, JSONObject>()
         val topList = ArrayList<JSONObject>()
+        val isRecommend = cat.isEmpty() || cat == "推荐" || cat == "精选"
+        val rnd = Random(seed xor (page * 1327217887L))
 
-        // 榜单兜底：默认走推荐榜 + 热榜；分类时只取分类匹配项
-        val useDefault = cat.isEmpty() || cat == "精选"
-        val topUrls = if (useDefault) {
-            listOf("$HOST/api/rank/recommend/list?type=2&limit=30&offset=0")
-        } else {
-            emptyList()
+        // 1) 官方 App 听书搜索：搜索结果本身就是有声书，按关键词/页码分页，不再依赖已失效的网页搜索。
+        val keywordBatch = keywordBatchForPage(cat, page, seed)
+        val keywordResults = keywordBatch.map { (kw, kwPage) ->
+            async(Dispatchers.IO) {
+                withTimeoutOrNull(16000) { runCatching { officialAudioSearch(kw, kwPage) }.getOrNull() }.orEmpty()
+            }
+        }.awaitAll()
+        for (arr in keywordResults) {
+            for (o in arr) {
+                val id = o.optString("book_id")
+                if (id.isNotBlank() && id != "0" && id !in excludeNovelIds) candidates.putIfAbsent(id, o)
+            }
         }
-        for (u in topUrls) {
-            val root = runCatching { JSONObject(get(u)) }.getOrNull() ?: continue
-            val arr = root.optJSONObject("data")?.optJSONArray("list") ?: continue
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("book_id").ifBlank { o.optString("bookId") }
-                if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
+        if (isRecommend && page == 0) {
+            val root = runCatching { JSONObject(get("$HOST/api/rank/recommend/list?type=2&limit=30&offset=0")) }.getOrNull()
+            val arr = root?.optJSONObject("data")?.optJSONArray("list")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("book_id").ifBlank { o.optString("bookId") }
+                    if (id.isNotBlank() && id != "0" && id !in excludeNovelIds) candidates.putIfAbsent(id, o)
+                }
             }
         }
 
@@ -534,39 +663,21 @@ object FanqieAudioProvider : SourceProvider {
             }
         }
 
-        if (!useDefault) {
-            for (pageIdx in 0 until 2) {
-                runCatching {
-                    val enc = URLEncoder.encode(cat, "UTF-8")
-                    val u = "$HOST/api/author/search/search_book/v1?filter=127,127,127,127&page_count=20" +
-                        "&page_index=$pageIdx&query_word=$enc"
-                    val arr = JSONObject(postJson(u)).optJSONObject("data")?.optJSONArray("search_book_data_list")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val o = arr.optJSONObject(i) ?: continue
-                            val id = o.optString("book_id")
-                            if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
-                        }
-                    }
-                }
-            }
-            for (o in topList) {
-                val c = o.optString("category")
-                if (c.contains(cat)) {
-                    val id = o.optString("book_id")
-                    if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
-                }
-            }
-        } else {
-            for (o in topList) {
-                val id = o.optString("book_id")
-                if (id.isNotBlank() && id != "0") candidates.putIfAbsent(id, o)
+        // 热榜只做补充：推荐页首页混入全部；指定分类只混入分类匹配项。
+        for (o in topList) {
+            val id = o.optString("book_id")
+            if (id.isBlank() || id == "0" || id in excludeNovelIds || candidates.containsKey(id)) continue
+            val c = o.optString("category")
+            if (isRecommend && page == 0) {
+                candidates.putIfAbsent(id, o)
+            } else if (!isRecommend && c.contains(cat)) {
+                candidates.putIfAbsent(id, o)
             }
         }
 
         val out = ArrayList<SearchBook>()
-        val maxCheck = (target * 3).coerceAtMost(60)
-        val ordered = candidates.entries.toList().take(maxCheck)
+        val maxCheck = if (isRecommend) (target * 4).coerceAtMost(90) else (target * 4).coerceAtMost(80)
+        val ordered = candidates.entries.toMutableList().also { java.util.Collections.shuffle(it, rnd) }.take(maxCheck)
         val chunkSize = 4
         for (chunk in ordered.chunked(chunkSize)) {
             if (out.size >= target) break
@@ -592,16 +703,19 @@ object FanqieAudioProvider : SourceProvider {
         val author = novelInfo?.optString("author").orEmpty()
             .ifBlank { o.optString("author") }
         val categoryName = o.optString("category").ifBlank { novelInfo?.optString("category").orEmpty() }
-        val cover = novelInfo?.optString("thumb_url").orEmpty()
-            .ifBlank { novelInfo?.optString("audio_thumb_uri").orEmpty() }
+        val cover = novelInfo?.optString("audio_thumb_uri").orEmpty()
+            .ifBlank { o.optString("audio_thumb_url_hd") }
+            .ifBlank { o.optString("audio_thumb_uri") }
+            .ifBlank { novelInfo?.optString("thumb_url").orEmpty() }
             .ifBlank { novelInfo?.optString("thumb_uri").orEmpty() }
             .ifBlank { o.optString("thumb_url") }
             .ifBlank { o.optString("thumbUri") }
         val wordCount = novelInfo?.optString("serial_count").orEmpty()
+            .ifBlank { o.optString("sub_info").removeSuffix("章") }
         val lastChapter = novelInfo?.optString("last_chapter_title").orEmpty()
-        val intro = novelInfo?.optString("abstract").orEmpty()
+            .ifBlank { o.optString("last_chapter_title") }
+        val intro = o.optString("abstract").ifBlank { novelInfo?.optString("abstract").orEmpty() }
             .ifBlank { novelInfo?.optString("book_abstract").orEmpty() }
-            .ifBlank { o.optString("abstract") }
 
         val audioTones = d.optJSONArray("audio_tones") ?: JSONArray()
         for (j in 0 until audioTones.length()) {

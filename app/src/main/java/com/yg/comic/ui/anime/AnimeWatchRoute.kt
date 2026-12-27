@@ -39,16 +39,21 @@ internal fun animeDirectEarlyReturn(openDirectlyToPlay: Boolean, shelfKey: Strin
     openDirectlyToPlay && shelfKey != null
 
 /**
- * 331：番剧播放页宽屏是否走左右两栏（左 16:9 播放器 / 右可滚信息）。断点沿用 600dp。
+ * 331/343：番剧播放页左右两栏仅在「平板横屏」启用。
+ * 手机横屏（最短边仍 <600dp）保持单栏，避免转横屏时分支变化重建播放器；
+ * 平板竖屏也不分栏（用户要求竖屏不分两边），只有横屏才左播放器 / 右信息。
  */
 internal const val ANIME_WIDE_MIN_DP = 600
 internal const val ANIME_WIDE_PLAYER_WEIGHT = 0.6f
 internal const val ANIME_WIDE_CONTENT_WEIGHT = 0.4f
-internal fun animeUsesWideTwoColumn(widthDp: Int): Boolean = widthDp >= ANIME_WIDE_MIN_DP
+internal fun animeIsLandscape(widthDp: Int, heightDp: Int): Boolean = widthDp > heightDp
+internal fun animeUsesWideTwoColumn(widthDp: Int, isLandscape: Boolean): Boolean =
+    widthDp >= ANIME_WIDE_MIN_DP && isLandscape
 
 /**
- * 332 平板视界：番剧页在 ≥600dp 且非书架直达时，走"左侧番剧列表 / 右侧播放器+详情"双栏。
- * 手机竖屏（<600dp）与书架直达播放走原单列 / 直达结构，不受影响。
+ * 332/343 平板视界：最短边 ≥600dp 且非书架直达时进入平板专用分支。
+ * 分支内部再按方向处理：横屏列表/详情为左右两栏，播放时独占整屏（不再保留左侧首页）；
+ * 竖屏平板改走单列，不再分成左右两栏。
  */
 internal const val ANIME_TABLET_LIST_WEIGHT = 0.34f
 internal fun animeTabletTwoPane(widthDp: Int, shelfKey: String?, openDirectlyToPlay: Boolean): Boolean =

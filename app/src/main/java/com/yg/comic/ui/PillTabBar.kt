@@ -40,12 +40,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,8 +58,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.yg.comic.music.lyrics.StageCoverArt
 import com.yg.comic.music.lyrics.rememberStageCoverArt
-import kotlinx.coroutines.isActive
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
@@ -188,20 +184,28 @@ internal fun PillTabBar(
 
 /**
  * 右下角独立圆形播放器：外层一圈实体包围环 + 内嵌圆形封面；播放中封面匀速旋转（暂停保留角度，不重置）。
+ * 旋转角度由 AppRoot 统一下发，转场展开时的圆壳沿用同一角度，不会在点开瞬间跳回 0°。
  */
 @Composable
 internal fun FloatingMusicCoverButton(
     trackUri: String?,
     playing: Boolean,
+    rotation: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     coverArt: String? = null,
     isAudiobook: Boolean = false,
+    art: StageCoverArt? = null,
 ) {
     val context = LocalContext.current
     // 本地音乐读内嵌专辑图；听书直接用书封 URL / 本地路径。
-    val art = rememberStageCoverArt(context, if (coverArt.isNullOrBlank()) trackUri else null)
-    val hasCover = !coverArt.isNullOrBlank() || art.crisp != null
+    // 转场壳与圆钮共用 AppRoot 预加载好的 art，避免点开瞬间封面异步重载而闪白。
+    val fallback = rememberStageCoverArt(
+        context,
+        if (art == null && coverArt.isNullOrBlank()) trackUri else null,
+    )
+    val actualArt = art ?: fallback
+    val hasCover = !coverArt.isNullOrBlank() || actualArt.crisp != null
     val (_, showPlayingBadge) = floatingMusicButtonState(hasCover, playing)
     val size = FLOATING_MUSIC_BUTTON_DP.dp
     val label = when {
@@ -210,32 +214,49 @@ internal fun FloatingMusicCoverButton(
         showPlayingBadge -> "音乐播放中，打开歌词页"
         else -> "打开音乐播放器"
     }
-    // 播放中持续旋转：约 10 秒一圈；暂停时协程结束但保留当前角度，继续播放从原角度接着转。
-    var rotation by remember(trackUri, coverArt) { mutableFloatStateOf(0f) }
-    LaunchedEffect(playing, trackUri, coverArt) {
-        if (!playing) return@LaunchedEffect
-        var lastFrame = withFrameNanos { it }
-        while (isActive) {
-            val now = withFrameNanos { it }
-            val dt = ((now - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.1f)
-            lastFrame = now
-            rotation = (rotation + dt * 36f) % 360f
-        }
-    }
-    val ringColor = MiuixTheme.colorScheme.primary
-    val surface = MiuixTheme.colorScheme.surfaceContainerHigh
     Box(
         modifier = modifier
             .size(size)
             .shadow(5.dp, CircleShape, clip = false)
             .clip(CircleShape)
-            .background(surface)
-            .border(1.5.dp, ringColor.copy(alpha = 0.72f), CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        // 外圈与封面之间留出 5dp 实体包围环，并加一条细分隔线，避免封面直接顶到边缘。
+        FloatingMusicShellVisual(
+            coverArt = coverArt,
+            crisp = actualArt.crisp,
+            playing = playing,
+            rotation = rotation,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/**
+ * 圆钮外壳视觉本体（不含点击/尺寸约束）：外描边 + 实体包围环 + 旋转封面 + 播放角标。
+ * 右下角圆钮和单层壳展开转场共用同一套视觉，保证放大前后像素一致。
+ */
+@Composable
+internal fun FloatingMusicShellVisual(
+    coverArt: String?,
+    crisp: androidx.compose.ui.graphics.ImageBitmap?,
+    playing: Boolean,
+    rotation: Float,
+    modifier: Modifier = Modifier,
+) {
+    val hasCover = !coverArt.isNullOrBlank() || crisp != null
+    val showPlayingBadge = hasCover && playing
+    val ringColor = MiuixTheme.colorScheme.primary
+    val surface = MiuixTheme.colorScheme.surfaceContainerHigh
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(surface)
+            .border(1.5.dp, ringColor.copy(alpha = 0.72f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 外圈与封面之间留出 4dp 实体包围环，并加一条细分隔线，避免封面直接顶到边缘。
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -262,16 +283,16 @@ internal fun FloatingMusicCoverButton(
                     .clip(CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!coverArt.isNullOrBlank()) {
-                    AsyncImage(
-                        model = coverArt,
+                if (crisp != null) {
+                    Image(
+                        bitmap = crisp,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else if (art.crisp != null) {
-                    Image(
-                        bitmap = art.crisp,
+                } else if (!coverArt.isNullOrBlank()) {
+                    AsyncImage(
+                        model = coverArt,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

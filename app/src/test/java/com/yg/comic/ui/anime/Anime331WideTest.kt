@@ -10,14 +10,28 @@ class Anime331WideTest {
 
     @Test
     fun phonePortrait_isNotWideTwoColumn() {
-        assertFalse(animeUsesWideTwoColumn(411))
-        assertFalse(animeUsesWideTwoColumn(599))
+        assertFalse(animeUsesWideTwoColumn(411, isLandscape = false))
+        assertFalse(animeUsesWideTwoColumn(411, isLandscape = true))
+        assertFalse(animeUsesWideTwoColumn(599, isLandscape = true))
     }
 
     @Test
-    fun tabletAndLandscape_isWideTwoColumn() {
-        assertTrue(animeUsesWideTwoColumn(600))
-        assertTrue(animeUsesWideTwoColumn(1280))
+    fun tabletLandscape_isWideTwoColumn() {
+        assertTrue(animeUsesWideTwoColumn(600, isLandscape = true))
+        assertTrue(animeUsesWideTwoColumn(1280, isLandscape = true))
+    }
+
+    @Test
+    fun tabletPortrait_isNotWideTwoColumn() {
+        assertFalse(animeUsesWideTwoColumn(600, isLandscape = false))
+        assertFalse(animeUsesWideTwoColumn(800, isLandscape = false))
+    }
+
+    @Test
+    fun orientation_usesWidthAgainstHeight() {
+        assertTrue(animeIsLandscape(1280, 800))
+        assertFalse(animeIsLandscape(800, 1280))
+        assertFalse(animeIsLandscape(800, 800))
     }
 
     /** 左播放器 0.6 / 右信息 0.4，两栏权重和为 1，保证撑满整宽不留缝。 */

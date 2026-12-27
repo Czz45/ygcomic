@@ -65,7 +65,7 @@ private fun kindIcon(kind: ActivityKind): ImageVector = when (kind) {
     ActivityKind.AUDIOBOOK -> Icons.Filled.Headphones
     ActivityKind.ANIME -> Icons.Filled.Movie
     ActivityKind.MUSIC -> Icons.Filled.LibraryMusic
-    ActivityKind.SHORT_DRAMA -> Icons.Filled.MenuBook
+    ActivityKind.SHORT_DRAMA -> Icons.Filled.Movie
 }
 
 private fun openCountLabel(work: ActivityWork): String =

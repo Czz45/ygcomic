@@ -158,7 +158,7 @@ fun LyricsScreen(
     val posMs = clock.positionMs + lyricOffset
     // 稳定 lambda：读最新偏移，偏移变化立即生效（Stage 与 rememberCurrentLineIndex 都用它）
     val posProvider = remember { { clock.positionMs + offsetState.value } }
-    val stageCoverArt = rememberStageCoverArt(context, track?.trackUri)
+    val stageCoverArt = rememberStageCoverArt(context, track?.trackUri, track?.coverArt)
 
     LaunchedEffect(track?.trackUri, attempt) {
         val t = track ?: return@LaunchedEffect

@@ -521,6 +521,20 @@ class NovelReaderViewModel(
     /** 网络书状态：加载中/失败信息（供 UI 显示） */
     private val _netStatus = MutableStateFlow("")
     val netStatus: StateFlow<String> = _netStatus.asStateFlow()
+    /** 目录/初始加载失败原因：与普通缓冲进度分开，供 UI 显示失败页和重试入口 */
+    private val _loadError = MutableStateFlow("")
+    val loadError: StateFlow<String> = _loadError.asStateFlow()
+    /** 最近一次加载请求：失败后点「重试」按原参数重新加载（含临时阅读与换源） */
+    private data class LoadRequest(
+        val sourceJson: String,
+        val tocUrl: String,
+        val bookUrl: String,
+        val startIndex: Int,
+        val startUrl: String,
+        val startTitle: String,
+    )
+    private var lastLoadRequest: LoadRequest? = null
+    private var retryJob: Job? = null
 
     // ===== 联网换源：按当前书名搜所有启用书源，同名同作者才算同一本 =====
     /** 一个换源候选（搜索结果 + 它所属的源） */
@@ -789,6 +803,23 @@ class NovelReaderViewModel(
         loadFromSource(net.sourceJson, net.tocUrl, net.bookUrl, startIndex, startUrl, startTitle)
     }
 
+    /** 加载失败后重试：沿用最近一次请求的源与落点，重新读缓存/拉目录。 */
+    fun retryLoad() {
+        val request = lastLoadRequest ?: return
+        if (!_loaded.value && _loadError.value.isBlank()) return // 正在加载中，避免重复请求
+        retryJob?.cancel()
+        retryJob = viewModelScope.launch(Dispatchers.IO) {
+            _loaded.value = false
+            _loadError.value = ""
+            _netStatus.value = "正在获取目录…"
+            loadFromSource(
+                request.sourceJson, request.tocUrl, request.bookUrl,
+                request.startIndex, request.startUrl, request.startTitle,
+            )
+            _loaded.value = true
+        }
+    }
+
     /** 用指定来源的 sourceJson + tocUrl 重新拉目录并重建缓冲窗口（切源入口） */
     fun switchSource(index: Int) {
         val origin = _origins.value.getOrNull(index) ?: return
@@ -826,6 +857,8 @@ class NovelReaderViewModel(
         startUrl: String = "",
         startTitle: String = "",
     ) {
+        lastLoadRequest = LoadRequest(sourceJson, tocUrl, bookUrl, startIndex, startUrl, startTitle)
+        _loadError.value = ""
         try {
             // 优先读详情页已落库的目录缓存（key=sourceJson|bookUrl），命中即免联网，
             // 解决「每次进书都要重新拉目录、一直显示加载中」。缓存空才联网。
@@ -849,7 +882,9 @@ class NovelReaderViewModel(
                 // 否则详情页缓存走净化、这里走原始，两边标题/条数漂移会让按章号定位错位。
                 val scope = _origins.value.firstOrNull { it.sourceJson == sourceJson }?.sourceName
                 tocEntries = com.yg.comic.source.SourceRepository.toc(sourceJson, tocUrl).getOrElse {
-                    _netStatus.value = "目录加载失败：${it.message}"
+                    val msg = "目录加载失败：${it.message?.take(120) ?: "请检查书源或网络"}"
+                    _loadError.value = msg
+                    _netStatus.value = msg
                     return
                 }.map {
                     TocEntry(
@@ -890,7 +925,12 @@ class NovelReaderViewModel(
                     }
                 }
             }
-            if (tocEntries.isEmpty()) { _netStatus.value = "目录为空"; return }
+            if (tocEntries.isEmpty()) {
+                val msg = "目录为空：书源可能已失效，或源站暂时异常"
+                _loadError.value = msg
+                _netStatus.value = msg
+                return
+            }
 
             netSourceJson = sourceJson
             netBookUrl = bookUrl
@@ -980,9 +1020,12 @@ class NovelReaderViewModel(
             _switchEpoch.value = _switchEpoch.value + 1
 
             // 后台预加载窗口（当前章已缓存，会跳过；实际加载 idx+1 .. idx+19）
+            _netStatus.value = ""
             ensureWindow(idx)
         } catch (e: Exception) {
-            _netStatus.value = "加载失败：${e.message}"
+            val msg = "加载失败：${e.message?.take(120) ?: "未知错误"}"
+            _loadError.value = msg
+            _netStatus.value = msg
         }
     }
 

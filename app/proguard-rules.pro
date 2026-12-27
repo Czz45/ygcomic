@@ -55,6 +55,11 @@
 -keep class com.yg.comic.source.SourceEngine { *; }
 -keep class com.yg.comic.anime.AnimeNative { native <methods>; }
 
+# WorkManager 的 Room 生成库由反射 Class.forName(...).newInstance() 实例化；
+# R8 会裁掉 WorkDatabase_Impl 的无参构造导致 release 启动即 NoSuchMethodException。
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class com.yg.comic.music.kugou.KugouCheckinWorker { *; }
+
 # 超分 ncnn JNI：native 库按固定类名 Java_mihon_core_superresolution_* 回调，类名与方法名均不可改名/裁剪
 -keep class mihon.core.superresolution.RealESRGANProcessor { *; }
 -keep class mihon.core.superresolution.VulkanHelper { *; }

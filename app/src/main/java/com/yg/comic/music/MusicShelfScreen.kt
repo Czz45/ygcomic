@@ -30,6 +30,109 @@ import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
+ * 资源库「音乐」标签里的本地音乐面板。
+ * 只展示本地歌曲，不混进资源库「全部」；支持直接点播、删除单曲、清空、添加文件夹。
+ */
+@Composable
+fun LocalMusicPane(
+    repo: BookRepository,
+    bottomClearance: androidx.compose.ui.unit.Dp,
+    onAddFolder: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val controller = remember { MusicController.get(context) }
+    val state by controller.state.collectAsStateWithLifecycle()
+    val tracks by repo.musicTracks.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    // 尚未播放任何内容时，把本地歌单装进队列，方便迷你播放器/下一首直接工作。
+    LaunchedEffect(tracks) {
+        val s = controller.state.value
+        if (!s.hasTrack && !s.isAudiobook) controller.setQueueOnly(tracks)
+    }
+
+    Column(modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (tracks.isEmpty()) "本地音乐" else "本地音乐 · ${tracks.size} 首",
+                    style = MiuixTheme.textStyles.title4,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "不混入全部 · 播完最后一首回到第一首",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(text = "添加文件夹", onClick = onAddFolder)
+            if (tracks.isNotEmpty()) {
+                TextButton(text = "清空", onClick = { showClearConfirm = true })
+            }
+        }
+
+        if (tracks.isEmpty()) {
+            Box(Modifier.fillMaxSize().weight(1f)) {
+                EmptyMusic(scanning = false, scanMsg = null, onAdd = onAddFolder)
+            }
+        } else {
+            LazyColumn(
+                state = rememberLazyListState(),
+                modifier = Modifier.fillMaxSize().weight(1f),
+                contentPadding = PaddingValues(
+                    top = 4.dp,
+                    bottom = bottomClearance + if (state.hasTrack && !state.isAudiobook) 72.dp else 12.dp,
+                ),
+            ) {
+                itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+                    MusicRow(
+                        track = track,
+                        index = index,
+                        isCurrent = state.hasTrack && state.current?.id == track.id,
+                        playing = state.playing && state.current?.id == track.id,
+                        onPlay = { controller.playQueue(context, tracks, index) },
+                        onDelete = {
+                            MusicDownloadManager.deleteDownloadedFile(context, track)
+                            scope.launch { repo.deleteMusicTrack(track.id) }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    OverlayDialog(
+        show = showClearConfirm,
+        title = "清空本地音乐",
+        summary = "将移除全部 ${tracks.size} 首歌（下载到本地的音频一并删除，手选文件夹原文件保留）。",
+        onDismissRequest = { showClearConfirm = false },
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(text = "取消", onClick = { showClearConfirm = false }, modifier = Modifier.weight(1f))
+            TextButton(
+                text = "清空",
+                onClick = {
+                    scope.launch {
+                        controller.stop()
+                        tracks.forEach { MusicDownloadManager.deleteDownloadedFile(context, it) }
+                        repo.clearMusicTracks()
+                    }
+                    showClearConfirm = false
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/**
  * 书架第 4 个 tab：本地音乐歌单。
  * 独立页签，不污染书架书籍网格。撑几百首（LazyColumn + DB 分页流）。
  */
@@ -48,10 +151,13 @@ fun MusicShelfScreen(
     var scanning by remember { mutableStateOf(false) }
     var scanMsg by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showKugou by remember { mutableStateOf(false) }
 
-    // 装载队列（让控制器知道歌单全貌，即使还没点播也能正确 next/prev）
+    // 装载队列（让控制器知道歌单全貌，即使还没点播也能正确 next/prev）。
+    // 听书占用 controller 时绝不覆盖：只有当前完全没有已装载曲目才装载本地歌单。
     LaunchedEffect(tracks) {
-        controller.setQueueOnly(tracks)
+        val s = controller.state.value
+        if (!s.hasTrack && !s.isAudiobook) controller.setQueueOnly(tracks)
     }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
@@ -79,12 +185,19 @@ fun MusicShelfScreen(
         }
     }
 
+    if (showKugou) {
+        com.yg.comic.music.kugou.KugouMusicScreen(
+            bottomClearance = bottomClearance,
+            onBack = { showKugou = false },
+            onOpenLyrics = onOpenLyrics,
+        )
+    } else {
     Scaffold(containerColor = Color.Transparent) { _ ->
         Column(Modifier.fillMaxSize()) {
             SmallTopAppBar(
                 title = if (tracks.isEmpty()) "音乐" else "音乐 · ${tracks.size} 首",
                 actions = {
-                    if (state.hasTrack) {
+                    if (state.hasTrack && !state.isAudiobook) {
                         IconButton(onClick = onOpenLyrics) {
                             Icon(Icons.Filled.Lyrics, contentDescription = "歌词页")
                         }
@@ -99,6 +212,37 @@ fun MusicShelfScreen(
                     }
                 },
             )
+
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                onClick = { showKugou = true },
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.MusicNote,
+                        contentDescription = null,
+                        tint = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("酷狗概念版 · 在线曲库", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "搜索在线歌曲、官方歌词与评论；每日自动领取 VIP",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
 
             if (tracks.isEmpty()) {
                 EmptyMusic(scanning, scanMsg, onAdd = { folderPicker.launch(null) })
@@ -126,6 +270,7 @@ fun MusicShelfScreen(
             }
         }
     }
+    }
 
     OverlayDialog(
         show = showClearConfirm,
@@ -151,7 +296,7 @@ fun MusicShelfScreen(
 }
 
 @Composable
-private fun MusicRow(
+internal fun MusicRow(
     track: MusicTrackEntity,
     index: Int,
     isCurrent: Boolean,

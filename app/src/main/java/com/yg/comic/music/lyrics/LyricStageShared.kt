@@ -47,6 +47,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -76,43 +79,76 @@ data class StageCoverArt(
     val loaded: Boolean = false,
 )
 
+private val stageCoverHttp: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .build()
+}
+
+/** 把封面字节解码成舞台用的小图 + 96×96 采样像素；在线封面与内嵌封面共用。 */
+private fun decodeStageCoverPixels(bytes: ByteArray): Pair<Bitmap, IntArray>? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+    val crisp = if (max(decoded.width, decoded.height) > 512) {
+        val ratio = 512f / max(decoded.width, decoded.height)
+        Bitmap.createScaledBitmap(
+            decoded,
+            (decoded.width * ratio).roundToInt().coerceAtLeast(1),
+            (decoded.height * ratio).roundToInt().coerceAtLeast(1),
+            true,
+        )
+    } else decoded
+    val thumb = Bitmap.createScaledBitmap(decoded, 96, 96, true)
+    val pixels = IntArray(96 * 96)
+    thumb.getPixels(pixels, 0, 96, 0, 0, 96, 96)
+    return crisp to pixels
+}
+
 /**
  * 封面高清小图（最大 512px，供 AM 大卡/黑胶标签）+ 96×96 三趟盒式模糊缓存背景图 + 四色调色板。
  * 按 trackUri 只在曲目切换时在 IO/Default 线程各算一次；绝不在绘制帧里做模糊。
  */
 @Composable
-fun rememberStageCoverArt(context: Context, trackUri: String?): StageCoverArt {
-    val state by produceState(initialValue = StageCoverArt(null, null, DefaultStagePalette), key1 = trackUri) {
-        if (trackUri.isNullOrBlank()) {
+fun rememberStageCoverArt(context: Context, trackUri: String?, coverUrl: String? = null): StageCoverArt {
+    val state by produceState(
+        initialValue = StageCoverArt(null, null, DefaultStagePalette),
+        key1 = trackUri,
+        key2 = coverUrl,
+    ) {
+        if (trackUri.isNullOrBlank() && coverUrl.isNullOrBlank()) {
             value = StageCoverArt(null, null, DefaultStagePalette, loaded = true)
             return@produceState
         }
         val loadedArt = withContext(Dispatchers.IO) {
             runCatching {
+                val remote = coverUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                if (remote != null) {
+                    val bytes = runCatching {
+                        val req = Request.Builder()
+                            .url(remote)
+                            .header("User-Agent", "Mozilla/5.0")
+                            .build()
+                        stageCoverHttp.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body?.bytes() else null
+                        }
+                    }.getOrNull()
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        decodeStageCoverPixels(bytes)?.let { return@runCatching it }
+                    }
+                }
+                if (trackUri.isNullOrBlank() || Uri.parse(trackUri).scheme == "kugou") {
+                    return@runCatching null
+                }
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(context, Uri.parse(trackUri))
                     val bytes = retriever.embeddedPicture ?: return@runCatching null
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    var sample = 1
-                    while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                        ?: return@runCatching null
-                    val crisp = if (max(decoded.width, decoded.height) > 512) {
-                        val ratio = 512f / max(decoded.width, decoded.height)
-                        Bitmap.createScaledBitmap(
-                            decoded,
-                            (decoded.width * ratio).roundToInt().coerceAtLeast(1),
-                            (decoded.height * ratio).roundToInt().coerceAtLeast(1),
-                            true,
-                        )
-                    } else decoded
-                    val thumb = Bitmap.createScaledBitmap(decoded, 96, 96, true)
-                    val pixels = IntArray(96 * 96)
-                    thumb.getPixels(pixels, 0, 96, 0, 0, 96, 96)
-                    Triple(crisp, pixels, Unit)
+                    decodeStageCoverPixels(bytes)
                 } finally {
                     runCatching { retriever.release() }
                 }
@@ -121,7 +157,7 @@ fun rememberStageCoverArt(context: Context, trackUri: String?): StageCoverArt {
         if (loadedArt == null) {
             value = StageCoverArt(null, null, DefaultStagePalette, loaded = true)
         } else {
-            val (crispBmp, pixels96, _) = loadedArt
+            val (crispBmp, pixels96) = loadedArt
             val art = withContext(Dispatchers.Default) {
                 val blurredPixels = LyricStageMath.boxBlurArgb(pixels96, 96, 96, radius = 9, passes = 3)
                 val blurBmp = Bitmap.createBitmap(blurredPixels, 96, 96, Bitmap.Config.ARGB_8888)

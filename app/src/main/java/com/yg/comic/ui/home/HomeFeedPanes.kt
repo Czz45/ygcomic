@@ -58,6 +58,9 @@ internal fun AudioFeedPane(
     val audioFeedBooks by vm.audioFeedBooks.collectAsState()
     val audioFeedLoading by vm.audioFeedLoading.collectAsState()
     val audioFeedError by vm.audioFeedError.collectAsState()
+    val audioFeedLoadingMore by vm.audioFeedLoadingMore.collectAsState()
+    val audioFeedHasMore by vm.audioFeedHasMore.collectAsState()
+    val audioFeedAppendError by vm.audioFeedAppendError.collectAsState()
 
     var audioKeyword by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -137,26 +140,51 @@ internal fun AudioFeedPane(
                 }
             }
         }
-        // 分类胶囊行
+        // 分类胶囊行 + 固定右侧「换一批」
         item {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (isFanqieSelected || sourceCategories.isEmpty()) {
-                    items(HomeFeedHelper.AUDIO_CATEGORIES) { kw ->
-                        val sel = audioFeedCat.removePrefix("kw:") == kw
-                        CapsuleChip(label = kw, selected = sel) {
-                            val key = if (isFanqieSelected) kw else "kw:$kw"
-                            vm.loadAudioFeed(selectedSource, categoryKey = key, allSources = sources)
+                LazyRow(
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isFanqieSelected || sourceCategories.isEmpty()) {
+                        val cats = if (isFanqieSelected) HomeFeedHelper.AUDIO_CATEGORIES else HomeFeedHelper.AUDIO_KEYWORD_CATEGORIES
+                        items(cats) { kw ->
+                            val sel = audioFeedCat.removePrefix("kw:") == kw
+                            CapsuleChip(label = kw, selected = sel) {
+                                val key = if (isFanqieSelected) kw else "kw:$kw"
+                                vm.loadAudioFeed(selectedSource, categoryKey = key, allSources = sources)
+                            }
+                        }
+                    } else {
+                        items(sourceCategories) { cat ->
+                            val sel = audioFeedCat == cat.url
+                            CapsuleChip(label = cat.title, selected = sel) {
+                                vm.loadAudioFeed(selectedSource, categoryKey = cat.url, allSources = sources)
+                            }
                         }
                     }
-                } else {
-                    items(sourceCategories) { cat ->
-                        val sel = audioFeedCat == cat.url
-                        CapsuleChip(label = cat.title, selected = sel) {
-                            vm.loadAudioFeed(selectedSource, categoryKey = cat.url, allSources = sources)
-                        }
+                }
+                if (isFanqieSelected) {
+                    Box(
+                        Modifier
+                            .padding(start = 4.dp, end = 12.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .clickable {
+                                if (!audioFeedLoading) vm.refreshAudioFeed(selectedSource, sources)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            "换一批",
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -174,6 +202,43 @@ internal fun AudioFeedPane(
                 nav.navigate("book_detail")
             },
         )
+        if (audioFeedBooks.isNotEmpty() && !audioFeedLoading) {
+            item(key = "audio_feed_footer") {
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        audioFeedLoadingMore -> Text(
+                            "正在加载更多…",
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        audioFeedAppendError.isNotBlank() -> Text(
+                            audioFeedAppendError,
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { vm.loadMoreAudioFeed(selectedSource, sources) },
+                        )
+                        audioFeedHasMore && isFanqieSelected -> {
+                            Text(
+                                "继续上滑加载更多",
+                                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                            LaunchedEffect(audioFeedBooks.size, audioFeedHasMore) {
+                                vm.loadMoreAudioFeed(selectedSource, sources)
+                            }
+                        }
+                        else -> Text(
+                            if (isFanqieSelected) "已经到底了" else "已显示全部",
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

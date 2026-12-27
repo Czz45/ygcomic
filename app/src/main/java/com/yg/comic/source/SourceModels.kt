@@ -266,8 +266,23 @@ object SourceRepository {
         }
         // 书源没给 is_volume 时靠标题兜底：单独一条「第三卷 扬名修魔海」这种
         // 没有章号的卷行，标成卷标题——目录里只当分组头，不计章数、不可读、不被翻页落到。
-        val marked = dedup.map { if (!it.isVolume && isVolumeOnly(it.title)) it.copy(isVolume = true) else it }
+        // 同时纠正旧缓存：早期把「第1集 xxx」里的「集」误当卷单位，写库成卷标题（整本目录
+        // 变蓝、不可点，排序还把「第142集」错当第 1 集）；新规则下它不再是卷，需要翻回正文。
+        val marked = dedup.map { ch ->
+            when {
+                isVolumeOnly(ch.title) -> if (ch.isVolume) ch else ch.copy(isVolume = true)
+                ch.isVolume && isStaleEpisodeVolume(ch.title) -> ch.copy(isVolume = false)
+                else -> ch
+            }
+        }
         return if (marked.isEmpty()) list else marked
+    }
+
+    /** 旧缓存里被「第X集」误标成卷的正文条目（真正带后续「第N章」的卷前缀不算）。 */
+    private fun isStaleEpisodeVolume(title: String): Boolean {
+        val t = title.trim()
+        val head = VOL_HEAD.find(t) ?: return false
+        return head.value.trim().endsWith("集") && splitVolume(t).first == null
     }
 
     // ===== 卷识别（书源不给 is_volume 时从标题拆） =====
@@ -287,7 +302,17 @@ object SourceRepository {
         val head = VOL_HEAD.find(t) ?: return null to t
         val headText = head.value.trim()
         val rest = t.substring(head.range.last + 1).trim()
-        if (rest.isEmpty()) return headText to ""
+        // 「第X集」在有声书/分集/短剧中通常是章节单位，不是卷。只有后面还明确跟着
+        // 「第N章/回/节/话」时才当卷前缀（例：「第一集 风起 第3章 …」）；否则整条当正文，
+        // 否则「第1集 蛋皮吐司」会被判成卷行，且 stripVolume 会把「第142集」吃掉导致错序。
+        val episodeUnit = headText.endsWith("集")
+        if (rest.isEmpty()) return if (episodeUnit) null to t else headText to ""
+        if (episodeUnit) {
+            val ch = CH_HEAD.find(rest) ?: return null to t
+            val volName = rest.substring(0, ch.range.first).trim()
+            val chapter = rest.substring(ch.range.first).trim()
+            return (if (volName.isEmpty()) headText else "$headText $volName") to chapter
+        }
         val ch = CH_HEAD.find(rest) ?: CH_NUM.find(rest)
             ?: return (if (rest.length <= 12) "$headText $rest" else headText) to ""
         val volName = rest.substring(0, ch.range.first).trim()

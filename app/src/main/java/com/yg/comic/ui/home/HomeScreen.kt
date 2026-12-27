@@ -49,6 +49,8 @@ import com.yg.comic.ui.anime.AnimePane
 import com.yg.comic.ui.components.DialogActions
 import com.yg.comic.ui.components.LargeTitle
 import com.yg.comic.ui.detail.SharedBookDetail
+import com.yg.comic.ui.drama.DramaHomePane
+import com.yg.comic.music.MusicHomePane
 import com.yg.comic.ui.source.SourcedBook
 import com.yg.comic.ui.source.InternalSourceTapGate
 import com.yg.comic.ui.source.InternalSourcesDialog
@@ -137,6 +139,9 @@ internal fun HomeScreen(
     animePlayerActive: Boolean = false,
     onPlayerActiveChange: (Boolean) -> Unit = {},
     bottomClearance: androidx.compose.ui.unit.Dp = 0.dp,
+    onOpenLyrics: () -> Unit = {},
+    pendingHomeTab: Int? = null,
+    onPendingHomeTabConsumed: () -> Unit = {},
     vm: HomeViewModel = viewModel { HomeViewModel(repo) },
 ) {
     val assets = repo.appContext.assets
@@ -191,9 +196,9 @@ internal fun HomeScreen(
     // 抽屉两级钻取：-1=分组列表层；>=0=只看该分组下的源。切换分组方式时重置。
     var selectedGroupIdx by rememberSaveable { mutableIntStateOf(-1) }
 
-    // 首页顶部横条分类：0=小说（现有内容）；1=听书；2=漫画；3=短剧；4=番剧（后四项先做预留页，后续接入真实内容）
+    // 首页顶部横条分类：0=小说（现有内容）；1=听书；2=漫画；3=短剧；4=番剧；5=音乐
     var selectedHomeTab by rememberSaveable { mutableIntStateOf(0) }
-    val homeTabs = listOf("小说", "听书", "漫画", "短剧", "番剧")
+    val homeTabs = listOf("小说", "听书", "漫画", "短剧", "番剧", "音乐")
 
     // 漫画保留独立的书源体系选择，小说始终使用开源阅读。
     var comicOrigin by rememberSaveable { mutableStateOf(ORIGIN_LEGADO) }
@@ -247,6 +252,12 @@ internal fun HomeScreen(
         selectedGroupIdx = -1
         showSourceSheet = false
         vm.clearBrowseState()
+    }
+    // 从历史/统计点音乐作品：由外层请求跳到首页「音乐」分类。
+    LaunchedEffect(pendingHomeTab) {
+        val idx = pendingHomeTab ?: return@LaunchedEffect
+        if (idx in homeTabs.indices) onHomeTabChange(idx)
+        onPendingHomeTabConsumed()
     }
     fun onOriginChange(origin: String) {
         comicOrigin = origin
@@ -908,8 +919,21 @@ internal fun HomeScreen(
                     bottomClearance = bottomClearance,
                     modifier = Modifier.fillMaxSize().weight(1f),
                 )
+            } else if (selectedHomeTab == 3) {
+                DramaHomePane(
+                    nav = nav,
+                    bottomClearance = bottomClearance,
+                    modifier = Modifier.fillMaxSize().weight(1f),
+                )
+            } else if (selectedHomeTab == 5) {
+                MusicHomePane(
+                    repo = repo,
+                    bottomClearance = bottomClearance,
+                    onOpenLyrics = onOpenLyrics,
+                    modifier = Modifier.fillMaxSize().weight(1f),
+                )
             } else if (selectedHomeTab != 4) {
-                // 368：短剧 Tab 保留横条入口，占位文案说明正在接入番茄片源（不放空壳假卡片）
+                // 短剧 / 番剧都有真实内容后这里仅作为兜底空位
                 Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 24.dp)) {
                         Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(56.dp),

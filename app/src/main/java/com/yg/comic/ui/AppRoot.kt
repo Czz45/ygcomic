@@ -3,6 +3,8 @@ package com.yg.comic.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -61,12 +64,17 @@ import com.yg.comic.ui.settings.TtsSettingsScreen
 import com.yg.comic.ui.reader.ReaderScreen
 import com.yg.comic.ui.imports.ImportScreen
 import com.yg.comic.music.MusicController
-import com.yg.comic.music.MusicShelfScreen
+import com.yg.comic.music.lyrics.rememberStageCoverArt
 import com.yg.comic.ui.placeholder.PlaceholderScreen
+import com.yg.comic.ui.reader.AudiobookPlayerScreen
 import com.yg.comic.ui.detail.BookDetailScreen
 import com.yg.comic.ui.detail.BookDetailViewModel
 import com.yg.comic.ui.detail.SharedBookDetail
+import com.yg.comic.ui.drama.DramaDetailScreen
+import com.yg.comic.ui.drama.DramaPlayerScreen
+import com.yg.comic.ui.drama.DramaSearchScreen
 import com.yg.comic.ui.source.SourcedBook
+import kotlinx.coroutines.isActive
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -77,11 +85,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 sealed class Tab(val route: String, val label: String, val icon: ImageVector) {
     data object Home : Tab("home", "首页", Icons.Filled.AutoStories)
     data object Shelf : Tab("shelf", "资源库", Icons.Filled.LocalLibrary)
-    data object Music : Tab("music", "音乐", Icons.Filled.LibraryMusic)
     data object Settings : Tab("settings", "设置", Icons.Filled.Settings)
 }
 
-private val TABS = listOf(Tab.Home, Tab.Shelf, Tab.Music, Tab.Settings)
+private val TABS = listOf(Tab.Home, Tab.Shelf, Tab.Settings)
+// 首页顶部分类里「音乐」的下标（小说/听书/漫画/短剧/番剧/音乐）
+private const val HOME_TAB_MUSIC = 5
 
 // 转场：进入页「轻微放大 + 淡入」有推进感；退出页仅淡出不缩放不位移。
 // 关键：退出页不位移，才不会在转场期间「推动」身后的页面造成变动感。
@@ -102,7 +111,8 @@ private fun readerPopExit() = fadeOut(tween(NAV_MS))
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun AppRoot(store: SettingsStore) {
-    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.yg.comic.YGComicApp
+    val context = LocalContext.current
+    val app = context.applicationContext as com.yg.comic.YGComicApp
     val repo = remember { app.repo }
     val activityStore = remember { ReadingActivityStore.get(app) }
     val musicController = remember { MusicController.get(app) }
@@ -114,11 +124,30 @@ fun AppRoot(store: SettingsStore) {
         musicState.current?.let { lastFloatingTrack = it }
     }
     val displayedFloatingTrack = musicState.current ?: lastFloatingTrack
-    // 378：右下圆钮实测矩形（根坐标），供播放页圆形放大转场定位圆心；0.5px 去重避免重组回环。
+    // 圆钮封面与单层壳展开转场共用同一份预加载封面，点开瞬间不闪白、不重新解码。
+    val floatingArt = rememberStageCoverArt(
+        context,
+        trackUri = if (displayedFloatingTrack?.coverArt.isNullOrBlank()) displayedFloatingTrack?.trackUri else null,
+        coverUrl = displayedFloatingTrack?.coverArt,
+    )
+    val floatingRotationKey = displayedFloatingTrack?.trackUri.orEmpty() + "|" +
+        displayedFloatingTrack?.coverArt.orEmpty()
+    var floatingRotation by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(floatingRotationKey) { floatingRotation = 0f }
+    LaunchedEffect(floatingRotationKey, musicState.playing, musicState.current != null) {
+        if (!musicState.playing || musicState.current == null) return@LaunchedEffect
+        var lastFrame = withFrameNanos { it }
+        while (isActive) {
+            val now = withFrameNanos { it }
+            val dt = ((now - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            lastFrame = now
+            floatingRotation = (floatingRotation + dt * 36f) % 360f
+        }
+    }
+    // 右下圆钮实测矩形（根坐标），供播放页单层壳圆形展开转场定位圆心/重建圆壳视觉。
     var floatingButtonBounds by remember { mutableStateOf<Rect?>(null) }
-    var lyricsTopLeft by remember { mutableStateOf(Offset.Zero) }
-    // 378：播放页转场期间底栏保持压在 NavHost 之下，退出收缩到圆钮尺寸后再显形，避免圆钮提前盖在播放页上。
-    var lyricsTransitionRunning by remember { mutableStateOf(false) }
+    // 播放页转场期间底栏保持压在 NavHost 之下，退出收缩到圆钮尺寸后再显形，避免圆钮提前盖在播放页上。
+    var shellTransitionRunning by remember { mutableStateOf(false) }
     // 首次启动灌入内置默认屏蔽池（库空才灌，不覆盖用户自定义）
     LaunchedEffect(Unit) {
         repo.ensureDefaultReplaceRules()
@@ -132,10 +161,11 @@ fun AppRoot(store: SettingsStore) {
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Tab.Home.route
     val openLyrics = {
-        lyricsTransitionRunning = true
+        shellTransitionRunning = true
         navController.navigate("lyrics") { launchSingleTop = true }
     }
-    // 历史 / 统计里点某部作品：按类型回到对应内容（书 → 阅读/听书页，番剧 → 番剧播放链路，音乐 → 音乐页）。
+    // 历史 / 统计里点某部作品：按类型回到对应内容（书 → 阅读/听书页，番剧 → 番剧播放链路，音乐 → 首页音乐分类）。
+    var pendingHomeTab by remember { mutableStateOf<Int?>(null) }
     val openActivityWork: (ActivityWork) -> Unit = { work ->
         val route = work.route
         when {
@@ -147,9 +177,16 @@ fun AppRoot(store: SettingsStore) {
                 val key = route.removePrefix("anime:")
                 if (key.isNotBlank()) navController.navigate(AnimeShelfRoute(key)) { launchSingleTop = true }
             }
-            else -> navController.navigate(Tab.Music.route) {
-                popUpTo(Tab.Home.route) { inclusive = false }
-                launchSingleTop = true
+            route.startsWith("drama:") -> {
+                val seriesId = route.removePrefix("drama:").substringBefore("/").substringBefore(":")
+                if (seriesId.isNotBlank()) navController.navigate("drama_detail/$seriesId") { launchSingleTop = true }
+            }
+            else -> {
+                pendingHomeTab = HOME_TAB_MUSIC
+                navController.navigate(Tab.Home.route) {
+                    popUpTo(Tab.Home.route) { inclusive = false }
+                    launchSingleTop = true
+                }
             }
         }
     }
@@ -222,7 +259,10 @@ fun AppRoot(store: SettingsStore) {
                     HomeScreen(navController, repo, animeShelf,
                     animePlayerActive = animePlayerActive,
                     onPlayerActiveChange = { animePlayerActive = it },
-                    bottomClearance = shelfBottomClearance)
+                    bottomClearance = shelfBottomClearance,
+                    onOpenLyrics = openLyrics,
+                    pendingHomeTab = pendingHomeTab,
+                    onPendingHomeTabConsumed = { pendingHomeTab = null })
                 }
             }
             composable(Tab.Shelf.route) {
@@ -260,64 +300,75 @@ fun AppRoot(store: SettingsStore) {
                     )
                 }
             }
-            composable(Tab.Music.route) {
-                Box(Modifier.fillMaxSize().windowInsetsPadding(
-                    WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
-                )) {
-                    MusicShelfScreen(
-                        repo,
-                        bottomClearance = shelfBottomClearance,
-                        onOpenLyrics = openLyrics,
-                    )
-                }
-            }
-            // 378：从右下圆钮/音乐页进入播放页用「单层壳」圆形放大 reveal，退出对称收缩。
-            // 一帧只有一份播放页内容节点：直接裁切该 destination 自身，不叠第二套壳；
-            // 圆心来自圆钮实测 bounds，progress 由 NavHost 的 Transition 驱动，
-            // 与 WebView 初始化解耦（首帧即可开始放大）。
+            // 从右下圆钮进入播放页：保留原来的「单层壳」——一帧只有一份目标页内容节点，
+            // 直接裁切 destination 自身，不叠第二套页面；壳内把圆钮同款外壳（描边+包围环+封面）
+            // 随圆形半径同步整件放大，页面中段淡入接替封面，不再是静态页面开洞。
+            // NavHost 这里不再做淡入淡出，否则圆壳会跟着整页从透明淡进来；时长由内容里的
+            // transition.animateFloat 驱动，气泡式进入/退出完全由壳的进度控制。
             composable(
                 route = "lyrics",
-                // AnimatedContent 的退出动画负责让播放页节点在收缩期间保持寄存；
-                // 与圆形 reveal 使用同一时长，避免 pop 时内容先被移除导致硬切。
-                enterTransition = { fadeIn(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
-                exitTransition = { fadeOut(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
-                popEnterTransition = { fadeIn(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
-                popExitTransition = { fadeOut(tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)) },
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None },
             ) {
                 DisposableEffect(Unit) {
                     onDispose {
                         // 等播放页节点真正离场后，底栏才回到 NavHost 上层。
-                        lyricsTransitionRunning = false
+                        shellTransitionRunning = false
                     }
                 }
                 val revealProgress by transition.animateFloat(
                     transitionSpec = {
                         tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)
                     },
-                    label = "lyricsCircularReveal",
+                    label = "lyricsShellReveal",
                 ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned { coords ->
-                            val tl = coords.boundsInRoot().topLeft
-                            if (lyricsTopLeft != tl) lyricsTopLeft = tl
-                        }
-                        .graphicsLayer {
-                            clip = true
-                            val bounds = floatingButtonBounds
-                            val origin = bounds?.center?.minus(lyricsTopLeft)
-                                ?: Offset(size.width, size.height)
-                            val buttonRadiusPx = bounds?.width?.div(2f)
-                                ?: (FLOATING_MUSIC_BUTTON_DP.dp.toPx() / 2f)
-                            shape = CircularRevealShape(
-                                center = origin,
-                                radius = revealRadius(size, origin, buttonRadiusPx, revealProgress),
-                            )
-                        },
+                SingleShellReveal(
+                    progress = revealProgress,
+                    buttonBounds = floatingButtonBounds,
+                    coverArt = displayedFloatingTrack?.coverArt,
+                    coverBitmap = floatingArt.crisp,
+                    playing = musicState.playing && musicState.current != null,
+                    rotation = floatingRotation,
                 ) {
                     com.yg.comic.music.lyrics.LyricsScreen(
                         store = store,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+            }
+            // 听书播放页走同一套单层壳展开：听书圆钮点击只进听书播放页，绝不落到歌词页。
+            composable(
+                route = "audiobook_player/{bookId}",
+                arguments = listOf(navArgument("bookId") { type = NavType.LongType }),
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None },
+            ) { entry ->
+                val bookId = entry.arguments?.getLong("bookId") ?: -1L
+                DisposableEffect(Unit) {
+                    onDispose { shellTransitionRunning = false }
+                }
+                val revealProgress by transition.animateFloat(
+                    transitionSpec = {
+                        tween(LYRICS_REVEAL_DURATION_MS, easing = FastOutSlowInEasing)
+                    },
+                    label = "audiobookShellReveal",
+                ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
+                SingleShellReveal(
+                    progress = revealProgress,
+                    buttonBounds = floatingButtonBounds,
+                    coverArt = displayedFloatingTrack?.coverArt,
+                    coverBitmap = floatingArt.crisp,
+                    playing = musicState.playing && musicState.current != null,
+                    rotation = floatingRotation,
+                ) {
+                    AudiobookPlayerScreen(
+                        repo = repo,
+                        store = store,
+                        bookId = bookId,
                         onBack = { navController.popBackStack() },
                     )
                 }
@@ -461,6 +512,58 @@ fun AppRoot(store: SettingsStore) {
                     navController.popBackStack()
                 }
             }
+            composable(
+                "drama_search?key={key}",
+                arguments = listOf(
+                    navArgument("key") { type = NavType.StringType; nullable = true; defaultValue = "" },
+                ),
+            ) { entry ->
+                val key = entry.arguments?.getString("key").orEmpty()
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    DramaSearchScreen(
+                        initialQuery = key,
+                        onBack = { navController.popBackStack() },
+                        onOpen = { seriesId ->
+                            if (seriesId.isNotBlank()) navController.navigate("drama_detail/$seriesId")
+                        },
+                    )
+                }
+            }
+            composable(
+                "drama_detail/{seriesId}",
+                arguments = listOf(navArgument("seriesId") { type = NavType.StringType }),
+            ) { entry ->
+                val seriesId = entry.arguments?.getString("seriesId").orEmpty()
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    DramaDetailScreen(
+                        seriesId = seriesId,
+                        onBack = { navController.popBackStack() },
+                        onPlay = { ep ->
+                            navController.navigate("drama_player/$seriesId/${ep.index}")
+                        },
+                    )
+                }
+            }
+            composable(
+                "drama_player/{seriesId}/{episode}",
+                arguments = listOf(
+                    navArgument("seriesId") { type = NavType.StringType },
+                    navArgument("episode") { type = NavType.IntType },
+                ),
+                enterTransition = { readerEnter() },
+                exitTransition = { readerExit() },
+                popEnterTransition = { readerPopEnter() },
+                popExitTransition = { readerPopExit() },
+            ) { entry ->
+                val seriesId = entry.arguments?.getString("seriesId").orEmpty()
+                val episode = entry.arguments?.getInt("episode") ?: 1
+                DramaPlayerScreen(
+                    seriesId = seriesId,
+                    initialEpisode = episode,
+                    store = activityStore,
+                    onBack = { navController.popBackStack() },
+                )
+            }
         }
         } // SharedTransitionLayout
         // Fade in place. The last measured clearance survives the exit.
@@ -469,7 +572,7 @@ fun AppRoot(store: SettingsStore) {
             // 378：进入播放页时底栏必须在 NavHost 之下，退出收缩到圆钮尺寸后再回到上层；
             // 弹窗/筛选层始终在底栏上方（zIndex 只在转场期间临时降到 -1）。
             modifier = Modifier.align(Alignment.BottomCenter)
-                .zIndex(if (showTabs && !lyricsTransitionRunning) 0f else -1f),
+                .zIndex(if (showTabs && !shellTransitionRunning) 0f else -1f),
             enter = fadeIn(tween(NAV_MS)),
             exit = fadeOut(tween(140)),
         ) {
@@ -507,22 +610,23 @@ fun AppRoot(store: SettingsStore) {
                             FloatingMusicCoverButton(
                                 trackUri = cur?.trackUri,
                                 playing = musicState.playing && musicState.current != null,
+                                rotation = floatingRotation,
                                 coverArt = cur?.coverArt,
                                 isAudiobook = isAudiobook,
+                                art = floatingArt,
                                 onClick = {
                                     // 筛选层开着时先收起再进目标页，绝不静默吞掉点击。
                                     if (shelfFilter.show) shelfFilter.dismiss()
-                                    val folder = musicState.current?.folderUri.orEmpty()
-                                    val queueId = if (folder.startsWith("audiobook:")) folder.removePrefix("audiobook:") else null
-                                    val audiobookId = when {
-                                        queueId == null -> null
-                                        (queueId.toLongOrNull() ?: 0L) > 0L -> queueId.toLongOrNull()
-                                        queueId.startsWith("temp:") -> -1L
-                                        else -> null
-                                    }
-                                    if (audiobookId != null) {
-                                        // 听书时点击圆钮直接回这本书的听书播放页，不再误进音乐歌词页。
-                                        navController.navigate("reader/$audiobookId") { launchSingleTop = true }
+                                    // 以正在展示的曲目判断，避免状态短暂切换时圆钮点击落到错误页面。
+                                    val folder = (musicState.current ?: displayedFloatingTrack)?.folderUri.orEmpty()
+                                    if (folder.startsWith("audiobook:")) {
+                                        // 听书时点击圆钮只进听书播放页，走单层壳展开；绝不打开音乐歌词页。
+                                        val queueId = folder.removePrefix("audiobook:")
+                                        val audiobookId = queueId.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+                                        shellTransitionRunning = true
+                                        navController.navigate("audiobook_player/$audiobookId") {
+                                            launchSingleTop = true
+                                        }
                                     } else {
                                         openLyrics()
                                     }

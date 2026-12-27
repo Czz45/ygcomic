@@ -45,4 +45,15 @@ class LyricsNavTransitionTest {
         val tiny = revealRadius(Size(10f, 10f), Offset(5f, 5f), 500f, 0.2f)
         assertTrue(tiny >= 500f)
     }
+
+    @Test fun shellStartsVisibleWithNoPageThenPageTakesOverAtEnd() {
+        assertEquals(1f, shellVisualAlpha(0f), 0.001f)
+        assertEquals(0f, shellContentAlpha(0f), 0.001f)
+        val midShell = shellVisualAlpha(0.5f)
+        val midContent = shellContentAlpha(0.5f)
+        assertTrue(midShell > 0f && midShell < 1f)
+        assertTrue(midContent > 0f && midContent < 1f)
+        assertEquals(0f, shellVisualAlpha(1f), 0.001f)
+        assertEquals(1f, shellContentAlpha(1f), 0.001f)
+    }
 }

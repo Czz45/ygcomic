@@ -10,6 +10,10 @@ import com.yg.comic.data.ActivityKind
 import com.yg.comic.data.ActivityWork
 import com.yg.comic.data.MusicTrackEntity
 import com.yg.comic.data.ReadingActivityStore
+import com.yg.comic.music.kugou.KugouConceptClient
+import com.yg.comic.music.kugou.KugouException
+import com.yg.comic.music.kugou.KugouSong
+import com.yg.comic.music.kugou.KugouTrackCodec
 import com.yg.comic.ui.reader.AudiobookPlayback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -61,8 +65,14 @@ class MusicController private constructor(private val appContext: Context) {
         val error: String? = null,
         /** 当前播放倍速（听书页面控制；新队列开始时回到 1.0）。 */
         val playbackSpeed: Float = 1f,
+        /** 非空表示当前队列来自无限电台，值为电台主题检索词；普通歌单为 null。 */
+        val radioKeyword: String? = null,
     ) {
         val current: MusicTrackEntity? get() = queue.getOrNull(index)
+        /** 当前装载的是听书队列（不是本地音乐歌单）。 */
+        val isAudiobook: Boolean
+            get() = queue.firstOrNull()?.folderUri?.startsWith("audiobook:") == true
+        val isRadio: Boolean get() = radioKeyword != null
     }
 
     private val _state = MutableStateFlow(PlaybackState())
@@ -82,6 +92,16 @@ class MusicController private constructor(private val appContext: Context) {
     private val activityStore by lazy { ReadingActivityStore.get(appContext) }
     private var openedWorkKey: String? = null
     private var listenMarkMs: Long = 0L
+    /** 在线歌曲播放直链短缓存（hash -> url + 获取时间），避免暂停重进/循环重复解析。 */
+    private val onlineUrlCache = HashMap<String, Pair<String, Long>>()
+    /** 电台无限流：下一批要拉的酷狗搜索页码、是否已加载失败/没更多、是否正在拉取。 */
+    private var radioNextPage = 2
+    private var radioExhausted = false
+    private var radioLoading = false
+    private var radioLoadJob: Job? = null
+    private var radioGeneration = 0
+    /** 歌曲播完/手动下一首正好到电台队尾时，等下一批加载完再接着播。 */
+    private var pendingRadioAdvance = false
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -105,6 +125,9 @@ class MusicController private constructor(private val appContext: Context) {
     private fun isAudiobookTrack(track: MusicTrackEntity?): Boolean =
         track?.folderUri?.startsWith("audiobook:") == true
 
+    private fun isOnlineTrack(track: MusicTrackEntity?): Boolean =
+        KugouTrackCodec.isKugouFolder(track?.folderUri) || KugouTrackCodec.isKugouUri(track?.trackUri)
+
     private fun isAudiobookState(s: PlaybackState): Boolean = isAudiobookTrack(s.current)
 
     /** 当前播放项映射成统一历史 / 时长条目。听书按整本书聚合，音乐按单曲记录。 */
@@ -127,13 +150,14 @@ class MusicController private constructor(private val appContext: Context) {
                 },
             )
         } else {
+            val online = isOnlineTrack(track)
             ActivityWork(
                 workKey = "music:${track.trackUri}",
                 kind = ActivityKind.MUSIC,
-                title = track.title.ifBlank { "本地音乐" },
-                subtitle = track.artist.ifBlank { "本地音乐" },
+                title = track.title.ifBlank { if (online) "酷狗概念版" else "本地音乐" },
+                subtitle = track.artist.ifBlank { if (online) "酷狗概念版" else "本地音乐" },
                 cover = track.coverArt?.takeIf { it.isNotBlank() },
-                progressText = "正在播放",
+                progressText = if (online) "正在播放 · 酷狗概念版" else "正在播放",
                 route = "music",
             )
         }
@@ -182,10 +206,23 @@ class MusicController private constructor(private val appContext: Context) {
     }
 
     /** 用新队列开始播放第 startIndex 首；startAtMs 用于听书恢复上次进度。 */
-    fun playQueue(context: Context, queue: List<MusicTrackEntity>, startIndex: Int, startAtMs: Long = 0L) {
+    fun playQueue(
+        context: Context,
+        queue: List<MusicTrackEntity>,
+        startIndex: Int,
+        startAtMs: Long = 0L,
+        radioKeyword: String? = null,
+    ) {
         if (queue.isEmpty()) return
         settleListen()
         openedWorkKey = null
+        radioLoadJob?.cancel()
+        radioLoadJob = null
+        radioGeneration++
+        radioLoading = false
+        radioNextPage = 2
+        radioExhausted = false
+        pendingRadioAdvance = false
         val idx = startIndex.coerceIn(0, queue.lastIndex)
         pendingStartMs = startAtMs.coerceAtLeast(0L)
         errorStreak = 0
@@ -198,8 +235,15 @@ class MusicController private constructor(private val appContext: Context) {
             loading = true,
             error = null,
             playbackSpeed = 1f,
+            radioKeyword = radioKeyword,
         )
         startCurrent(context)
+    }
+
+    /** 从酷狗主题电台开播；播到当前批次末尾会自动拉下一批并追加队列。 */
+    fun playRadio(context: Context, keyword: String, queue: List<MusicTrackEntity>, startIndex: Int = 0) {
+        if (keyword.isBlank() || queue.isEmpty()) return
+        playQueue(context, queue, startIndex, 0L, radioKeyword = keyword)
     }
 
     /** 播放/暂停切换；失败状态下点击会重试当前章。 */
@@ -242,11 +286,16 @@ class MusicController private constructor(private val appContext: Context) {
         val next = s.index + 1
         if (next > s.queue.lastIndex) {
             if (audio) return   // 听书播到最后一章不回到第一章
+            if (s.radioKeyword != null) {
+                beginRadioAdvance(context, s)
+                return
+            }
             val idx = 0
             pendingStartMs = 0L
             _state.value = s.copy(index = idx, positionMs = 0L, error = null)
             startCurrent(context)
         } else {
+            pendingRadioAdvance = false
             pendingStartMs = 0L
             _state.value = s.copy(index = next, positionMs = 0L, error = null)
             startCurrent(context)
@@ -257,6 +306,7 @@ class MusicController private constructor(private val appContext: Context) {
         val s = _state.value
         if (s.queue.isEmpty()) return
         settleListen()
+        pendingRadioAdvance = false
         val audio = isAudiobookState(s)
         val prev = s.index - 1
         if (prev < 0) {
@@ -277,6 +327,7 @@ class MusicController private constructor(private val appContext: Context) {
         val s = _state.value
         if (index !in s.queue.indices) return
         settleListen()
+        pendingRadioAdvance = false
         pendingStartMs = 0L
         errorStreak = 0
         _state.value = s.copy(index = index, positionMs = 0L, error = null)
@@ -322,6 +373,13 @@ class MusicController private constructor(private val appContext: Context) {
         generation++
         prepareJob?.cancel()
         prepareJob = null
+        radioLoadJob?.cancel()
+        radioLoadJob = null
+        radioGeneration++
+        radioLoading = false
+        radioNextPage = 2
+        radioExhausted = false
+        pendingRadioAdvance = false
         pendingStartMs = 0L
         errorStreak = 0
         stopTicker()
@@ -338,6 +396,7 @@ class MusicController private constructor(private val appContext: Context) {
         val track = _state.value.current ?: return
         val gen = ++generation
         val audioBook = isAudiobookTrack(track)
+        val online = isOnlineTrack(track)
         prepareJob?.cancel()
         stopTicker()
         releasePlayer()
@@ -348,34 +407,58 @@ class MusicController private constructor(private val appContext: Context) {
             loading = true,
             error = null,
             positionMs = 0L,
-            durationMs = 0L,
+            durationMs = if (online) track.durationMs else 0L,
         )
         syncService()
         notifyChanged()
+        maybePrefetchRadio()
 
         prepareJob = scope.launch {
             val uri = try {
-                if (audioBook) {
-                    withContext(Dispatchers.IO) {
+                when {
+                    audioBook -> withContext(Dispatchers.IO) {
                         AudiobookPlayback.resolve(track.folderUri, track.trackUri)
                     }
-                } else {
-                    track.trackUri
+                    online -> withContext(Dispatchers.IO) {
+                        val ref = KugouTrackCodec.decode(track.trackUri)
+                            ?: throw KugouException("在线歌曲信息无效，请重新从酷狗列表点播")
+                        val now = System.currentTimeMillis()
+                        val cached = synchronized(onlineUrlCache) {
+                            onlineUrlCache[ref.hash]?.takeIf { now - it.second < 15 * 60_000L }?.first
+                        }
+                        cached ?: run {
+                            val song = KugouSong(
+                                hash = ref.hash,
+                                albumAudioId = ref.albumAudioId,
+                                mixSongId = ref.mixSongId,
+                                title = track.title,
+                                artist = track.artist,
+                                album = "",
+                                durationMs = if (ref.durationMs > 0L) ref.durationMs else track.durationMs,
+                                coverUrl = ref.coverUrl,
+                            )
+                            val url = KugouConceptClient.get(appContext).songUrl(song, "128")
+                            synchronized(onlineUrlCache) { onlineUrlCache[ref.hash] = url to System.currentTimeMillis() }
+                            url
+                        }
+                    }
+                    else -> track.trackUri
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (gen == generation) failTrack(context, gen, e.message ?: "音频解析失败", audioBook)
+                if (gen == generation) failTrack(context, gen, e.message ?: "音频解析失败", audioBook || online)
                 return@launch
             }
             if (gen != generation) return@launch
             if (uri.isBlank()) {
-                failTrack(context, gen, "音频地址为空", audioBook)
+                failTrack(context, gen, if (online) "酷狗未返回播放地址" else "音频地址为空", audioBook || online)
                 return@launch
             }
             val mp = MediaPlayer()
             player = mp
             try {
+                @Suppress("DEPRECATION")
                 mp.setDataSource(appContext, Uri.parse(uri))
                 mp.setOnPreparedListener { p ->
                     if (gen != generation) return@setOnPreparedListener
@@ -392,7 +475,7 @@ class MusicController private constructor(private val appContext: Context) {
                         loading = false,
                         error = null,
                         positionMs = startAt,
-                        durationMs = safeDuration(p),
+                        durationMs = safeDuration(p).takeIf { it > 0L } ?: _state.value.durationMs,
                     )
                     beginListen()
                     errorStreak = 0
@@ -420,30 +503,36 @@ class MusicController private constructor(private val appContext: Context) {
                 mp.setOnErrorListener { _, what, extra ->
                     if (gen == generation) {
                         val msg = when {
+                            online && what == MediaPlayer.MEDIA_ERROR_SERVER_DIED -> "播放服务异常，请重试"
+                            online && extra == MediaPlayer.MEDIA_ERROR_IO -> "酷狗音频流读取失败，请检查网络或重新登录后重试"
                             what == MediaPlayer.MEDIA_ERROR_SERVER_DIED -> "播放服务异常"
                             extra == MediaPlayer.MEDIA_ERROR_IO -> "音频文件读取失败"
                             extra == MediaPlayer.MEDIA_ERROR_MALFORMED -> "音频格式无法播放"
                             extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED -> "音频格式不支持"
                             else -> "播放失败（$what/$extra）"
                         }
-                        failTrack(context, gen, msg, audioBook)
+                        if (online) {
+                            val curHash = KugouTrackCodec.decode(track.trackUri)?.hash
+                            if (curHash != null) synchronized(onlineUrlCache) { onlineUrlCache.remove(curHash) }
+                        }
+                        failTrack(context, gen, msg, audioBook || online)
                     }
                     true
                 }
                 mp.prepareAsync()
             } catch (e: Exception) {
-                if (gen == generation) failTrack(context, gen, e.message ?: "播放器初始化失败", audioBook)
+                if (gen == generation) failTrack(context, gen, e.message ?: "播放器初始化失败", audioBook || online)
             }
         }
     }
 
-    private fun failTrack(context: Context, gen: Int, message: String, audioBook: Boolean) {
+    private fun failTrack(context: Context, gen: Int, message: String, noAutoAdvance: Boolean) {
         if (gen != generation) return
         settleListen()
         releasePlayer()
         errorStreak++
-        if (audioBook) {
-            // 听书不做自动跳章：可能是网络/签名临时失败，停在当前章给用户重试
+        if (noAutoAdvance) {
+            // 听书与在线音源不做自动跳歌：可能是网络/签名/验证临时失败，停在当前曲目给用户重试
             _state.value = _state.value.copy(
                 playing = false,
                 loading = false,
@@ -467,6 +556,10 @@ class MusicController private constructor(private val appContext: Context) {
         if (s.queue.isEmpty()) return
         val audio = isAudiobookState(s)
         val next = s.index + 1
+        if (s.radioKeyword != null && next > s.queue.lastIndex) {
+            beginRadioAdvance(context, s)
+            return
+        }
         if (next > s.queue.lastIndex) {
             if (audio) {
                 stopTicker()
@@ -482,6 +575,103 @@ class MusicController private constructor(private val appContext: Context) {
             _state.value = s.copy(index = next, positionMs = 0L, error = null)
             startCurrent(context)
         }
+    }
+
+    /**
+     * 电台播到当前批次末尾：还有下一页就拉下一批后接着播；没有更多/加载失败则回到第一首。
+     * 拉取中把 loading 置为 true，避免停在队尾不动。
+     */
+    private fun beginRadioAdvance(context: Context, s: PlaybackState) {
+        val keyword = s.radioKeyword ?: return
+        if (radioExhausted) {
+            _state.value = s.copy(index = 0, positionMs = 0L, error = null)
+            startCurrent(context)
+            return
+        }
+        pendingRadioAdvance = true
+        runCatching { player?.pause() }
+        _state.value = s.copy(playing = false, loading = true, positionMs = 0L, error = null)
+        stopTicker()
+        syncService()
+        notifyChanged()
+        requestRadioBatch(context, keyword)
+    }
+
+    /** 离队尾只剩两首时提前预取下一批，让切歌尽量无缝。 */
+    private fun maybePrefetchRadio() {
+        val s = _state.value
+        val keyword = s.radioKeyword ?: return
+        if (radioLoading || radioExhausted || s.queue.isEmpty() || pendingRadioAdvance) return
+        if (s.index < s.queue.lastIndex - 1) return
+        requestRadioBatch(appContext, keyword)
+    }
+
+    /** 用当前电台关键词拉下一页搜索结果的 30 首，去重后追加到播放队列。 */
+    private fun requestRadioBatch(context: Context, keyword: String) {
+        if (radioLoading) return
+        val cur = _state.value
+        if (cur.radioKeyword != keyword) return
+        radioLoading = true
+        val page = radioNextPage
+        val gen = radioGeneration
+        radioLoadJob = scope.launch {
+            val search = try {
+                withContext(Dispatchers.IO) { KugouConceptClient.get(appContext).search(keyword, page, 30) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (gen != radioGeneration) return@launch
+            radioLoading = false
+            val latest = _state.value
+            if (latest.radioKeyword != keyword) return@launch
+            if (search == null) {
+                finishRadioBatch(context, keyword, added = false)
+                return@launch
+            }
+            if (search.songs.isEmpty()) {
+                radioExhausted = true
+                finishRadioBatch(context, keyword, added = false)
+                return@launch
+            }
+            val existing = latest.queue.mapNotNull { KugouTrackCodec.decode(it.trackUri)?.hash }.toSet()
+            val fresh = search.songs.filter { it.hash !in existing }
+            if (fresh.isEmpty()) {
+                radioExhausted = true
+                finishRadioBatch(context, keyword, added = false)
+                return@launch
+            }
+            val base = latest.queue.size
+            val added = fresh.mapIndexed { i, song ->
+                MusicTrackEntity(
+                    id = -(base + i + 1).toLong(),
+                    folderUri = KugouTrackCodec.FOLDER,
+                    trackUri = KugouTrackCodec.encode(song),
+                    title = song.title,
+                    artist = song.artist,
+                    durationMs = song.durationMs,
+                    sortIndex = base + i,
+                    coverArt = song.coverUrl.takeIf { it.isNotBlank() },
+                )
+            }
+            radioNextPage = page + 1
+            _state.value = latest.copy(queue = latest.queue + added)
+            finishRadioBatch(context, keyword, added = true)
+        }
+    }
+
+    private fun finishRadioBatch(context: Context, keyword: String, added: Boolean) {
+        if (!pendingRadioAdvance) {
+            if (added) notifyChanged()
+            return
+        }
+        pendingRadioAdvance = false
+        val s = _state.value
+        if (s.radioKeyword != keyword) return
+        val target = if (added) (s.index + 1).coerceAtMost(s.queue.lastIndex) else 0
+        _state.value = s.copy(index = target, positionMs = 0L, error = null)
+        startCurrent(context)
     }
 
     private fun applySpeed(p: MediaPlayer, speed: Float) {
@@ -527,10 +717,26 @@ class MusicController private constructor(private val appContext: Context) {
         runCatching { onChanged?.invoke() }
     }
 
-    /** 首次播放前把队列装载进状态（歌单页也可用于"仅装载不播"）。 */
+    /** 首次播放前把本地歌单装载进状态（音乐页进入时调用）。
+     *
+     * 关键：听书与音乐共用同一个 controller，但音乐页重新进入/歌单刷新时
+     * 绝不能用本地歌单覆盖正在播放（或暂停）的听书队列——之前这里直接 copy(queue=歌单)，
+     * 导致听书播着播着状态变成另一首音乐：圆钮封面变歌、点击进歌词页，播完本章还接着放歌。
+     */
     fun setQueueOnly(queue: List<MusicTrackEntity>) {
-        if (_state.value.queue == queue) return
-        _state.value = _state.value.copy(queue = queue)
+        val s = _state.value
+        if (s.isAudiobook) return
+        if (isOnlineTrack(s.current)) return
+        if (s.queue == queue) return
+        val cur = s.current
+        val newIndex = if (cur != null && !cur.folderUri.startsWith("audiobook:")) {
+            queue.indexOfFirst { it.id == cur.id }.takeIf { it >= 0 }
+                ?: s.index.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+        } else 0
+        _state.value = s.copy(
+            queue = queue,
+            index = if (queue.isEmpty()) 0 else newIndex.coerceIn(0, queue.lastIndex),
+        )
         notifyChanged()
     }
 }

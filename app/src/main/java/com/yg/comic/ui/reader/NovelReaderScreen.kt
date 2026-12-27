@@ -225,6 +225,7 @@ private fun NovelReaderContent(
     val settingsLoaded by vm.settingsLoaded.collectAsState()
     val savedProgress by vm.savedProgress.collectAsState()
     val netStatus by vm.netStatus.collectAsState()
+    val loadError by vm.loadError.collectAsState()
     val origins by vm.origins.collectAsState()
     val sourceIndex by vm.sourceIndex.collectAsState()
     val switchCandidates by vm.switchCandidates.collectAsState()
@@ -538,10 +539,30 @@ private fun NovelReaderContent(
     }
 
     if (!loaded || pages.isEmpty()) {
-        // 骨架屏：正文/分页还没就绪时，先用几行与正文同排版的灰色占位条顶着，
-        // 视觉上"立刻有内容"，不再是一颗黑底转圈空等（用户反馈的"黑圈加载界面"）。
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
-            if (!loaded || pages.isEmpty()) {
+        // 加载/失败阶段不再整屏锁死：保留顶部返回/换源/重试入口，失败时直接展示原因与操作按钮，
+        // 避免源站超时或目录拉取失败后永久停在骨架屏、连阅读器 UI 都呼不出来。
+        val loadFailure = novelReaderLoadErrorText(loadError, netStatus, loaded, pages.isNotEmpty())
+        LaunchedEffect(Unit) { chromeVisible = true } // 让系统栏和顶部控制栏可见
+        val loadingChromeTint = remember(ns.background) {
+            readerChromeTintFor(Color(ns.background))
+        }
+        fun openSourceSwitch() {
+            if (origins.size > 1) {
+                showSources = true
+            } else {
+                vm.searchSwitchSources()
+                showSwitchSheet = true
+            }
+        }
+        Box(Modifier.fillMaxSize().background(Color(ns.background))) {
+            // 骨架屏：正文/分页还没就绪时，先用几行与正文同排版的灰色占位条顶着，
+            // 视觉上"立刻有内容"，不再是一颗黑底转圈空等（用户反馈的"黑圈加载界面"）。
+            // 此时系统栏与顶部控制栏可见，骨架整体下移避让状态栏和控制栏。
+            Box(
+                Modifier.fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+                    .padding(top = 64.dp),
+            ) {
                 ReaderSkeleton(
                     textColor = textColor,
                     sideMarginDp = ns.sideMargin,
@@ -549,21 +570,89 @@ private fun NovelReaderContent(
                     fontSize = ns.fontSize,
                     lineHeightMul = ns.lineHeightMul,
                 )
-                if (!loaded && netStatus.isNotBlank()) {
-                    // 加载状态（缓冲 N 章…）压在骨架底部，不挡正文观感。
+            }
+            if (loadFailure.isBlank()) {
+                Text(
+                    netStatus.ifBlank { "正在加载…" },
+                    color = textColor.copy(alpha = 0.7f), fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+                Column(
+                    modifier = Modifier.align(Alignment.Center)
+                        .padding(horizontal = 24.dp)
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MiuixTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Text(
-                        netStatus, color = textColor.copy(alpha = 0.7f), fontSize = 12.sp,
+                        "加载失败",
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        loadFailure,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 14.sp,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
                     )
-                }
-                if (loaded && pages.isEmpty() && netStatus.isBlank()) {
-                    Text(
-                        "这本书没有可显示的文本", color = textColor, textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(text = "返回", onClick = onBack, modifier = Modifier.weight(1f))
+                        TextButton(text = "换源", onClick = { openSourceSwitch() }, modifier = Modifier.weight(1f))
+                        TextButton(text = "重试", onClick = { vm.retryLoad() }, modifier = Modifier.weight(1f))
+                    }
                 }
             }
+
+            // 顶部控制栏常驻：骨架阶段也能返回/换源；失败时额外提供重试。
+            Box(
+                Modifier.fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                ReaderTopChrome(
+                    tint = loadingChromeTint,
+                    title = title.ifBlank { "小说" },
+                    onBack = onBack,
+                    actions = {
+                        if (loadFailure.isNotBlank()) {
+                            MiuixIconButton(onClick = { vm.retryLoad() }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "重试", tint = loadingChromeTint.content)
+                            }
+                        }
+                        MiuixIconButton(onClick = { openSourceSwitch() }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Filled.SwapHoriz, contentDescription = "换源", tint = loadingChromeTint.content)
+                        }
+                    },
+                )
+            }
+
+            SourceListSheet(
+                show = showSources, origins = origins, current = sourceIndex,
+                onSelect = { idx -> showSources = false; vm.switchSource(idx) },
+                onDismiss = { showSources = false },
+            )
+            SwitchSourceSheet(
+                show = showSwitchSheet, loading = switchLoading, msg = switchMsg,
+                candidates = switchCandidates,
+                onSelect = { c -> showSwitchSheet = false; vm.applySwitchCandidate(c) },
+                onRefresh = { vm.searchSwitchSources() },
+                onDismiss = { showSwitchSheet = false },
+            )
         }
         return
     }
@@ -1525,6 +1614,22 @@ private fun paginateChapterLaidOut(
             readerPage = tp,
         )
     }
+}
+
+/**
+ * 加载失败文案判定：只要正文页还没出来，加载失败原因（或已加载但无正文）必须展示出来；
+ * 加载中（未 loaded 且无错误）返回空串，继续显示骨架 + 进度文案。
+ */
+internal fun novelReaderLoadErrorText(
+    loadError: String,
+    netStatus: String,
+    loaded: Boolean,
+    hasPages: Boolean,
+): String {
+    if (loadError.isNotBlank()) return loadError
+    if (hasPages) return ""
+    if (loaded) return netStatus.ifBlank { "这本书没有可显示的文本" }
+    return ""
 }
 
 /**

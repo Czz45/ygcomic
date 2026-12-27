@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         requestHighRefreshRate()
         requestNotificationPermissionIfNeeded()
+        com.yg.comic.source.hongguo.HongguoDramaProvider.attach(applicationContext)
 
         // 首次启动若来自「分享/打开」Intent，先接住书源文本。
         handleShareIntent(intent)

@@ -66,3 +66,37 @@ AGPL-3.0 全文见 Mineradio-paused 仓库 `docs/licenses/AGPL-3.0.txt`。
   - 背景模式可通过 WebView URL `?bg=latent|common|monet|nomand|sora|url` 或桥 `setBackground(mode)` 切换，原生 `LiuguangPortStage` 增加 `backgroundMode` 参数（默认 `latent`）。
 - **依赖**：移植工程补 `@paper-design/shaders-react`、`@paper-design/shaders`、`react-colorful`、`twgl.js`；打包后 `assets/folia/assets/folia.js` 约 4.54 MB，新增 `monetBackground.worker-*.js`。
 - **未搬/仍有限**：Folia 桌面背景设置面板与每背景调参 UI、背景切换过渡层（`VisualizerBackgroundTransition`）、TTML 和声叠加层（原生歌词未带背景和声）、真实音频 FFT（仍为 WebView 模拟呼吸脉冲）；嵌入背景 `url` 无图片列表时为空背景。原有 0.1.381 旧文件保留但四个 Folia 主题仍只加载 `assets/folia/`。
+
+## 0.1.397 · Folia 四主题歌词不再闪出 `ui.waitingForMusic` / 间奏不丢句
+
+- **问题**：`port/i18n-stub.tsx` 的最小本地桩只收了两条中文映射；上游 `ui.waitingForMusic` 的翻译值是空串（用于不显示占位），本地桩未收录时直接把 key 原样返回，导致浮名/心象/群唱/云阶在句间空隙、前奏、尾奏居中显示黄色 `ui.waitingForMusic`。
+- **修复**：
+  - `port/i18n-stub.tsx` 补上 `'ui.waitingForMusic': ''`，空串按上游语义渲染为空文本。
+  - `port/main.tsx` 的 `findActiveLineIndex` 改为“取最后一个已开始的行”（`time >= line.startTime`），与原生歌词舞台 `rememberCurrentLineIndex` 一致；行结束到下一句开始之间（间奏）以及尾奏继续保留上一句，不再返回 `-1` 造成“歌词放完就消失/像结束”。
+- **产物**：重新 `npm run build`（`folia-port`）并覆盖 `app/src/main/assets/folia/`；`assets/folia.js` 4,535,818 字节。许可证与来源说明仍沿用 AGPL-3.0 条款。
+
+## 0.1.398 · 酷狗概念版在线曲库与每日自动领取 VIP
+
+- **来源与许可**：协议字段、签名算法和扫码登录/搜索/歌词/评论/取流/签到接口按 MIT 许可的 `MakcRe/KuGouMusicApi` v1.6.3 线上实现自行用 Kotlin 重写；每日领取流程参考 `qfmc7040/KGM-AUTO-CHECKIN`（MIT）与酷狗概念版客户端接口。仅查阅了 GPL-3.0 的 `XiaoZhi0729/Sonify` 协议注释、未复制其代码或 `.so`；本地旧项目 `md3Music`（AGPL-3.0）仅用于核对 `vip_token` 字段，本项目未复制其代码。
+- **协议层（`music/kugou/`）**：
+  - `KugouCrypto.kt`：概念版 `appid=3116 / clientver=11440 / srcappid=2919`，Web/Android 参数排序 MD5 签名与 `tracker_param.key`。
+  - `KugouAuthStore.kt`：账号 token / vip_token / VIP 到期与今日领取状态的本地持久化，设备标识登录后保留。
+  - `KugouConceptClient.kt`：扫码登录（`/v2/qrcode`、`/v2/get_userinfo_qrcode`）、搜索（`/v2/search/song`，`clientver=201`）、取流（`/v6/priv_url`，完整 resource/tracker_param 字段，直链缓存 15 分钟）、逐曲歌词（`/v1/search` + `/download`）、只读评论（`/mcomment/v1/cmtlist`）、VIP 到期（`/v1/get_union_vip`）、听歌上报（`/youth/v2/report/listen_song`）和广告播放上报（`/youth/v1/ad/play_report`）。
+  - `KugouCheckinWorker.kt`：WorkManager 每日 00:10 本地时间触发，听歌上报 + 最多 8 次广告上报（成功后间隔 30 秒，`30002` 次数用光 / `130012` 今日已领即收尾），前台 dataSync 通知展示进度，支持立即领取与跨启动补跑。
+  - `KugouTrackCodec.kt`：在线曲目编码为 `kugou://song?hash=...`，未把远程直链落库。
+- **播放与歌词/封面接入**：`MusicController.kt` 对在线曲目开播时现取地址、15 分钟缓存、失败停当前曲给重试且不自动跳歌；`LyricRepository.kt` 先用精确 hash 取酷狗官方歌词再回落 AMLL/网易云/酷狗 KRC；`LyricStageShared.kt` 新增远程封面下载与解码；`MusicShelfScreen.kt` 增加「酷狗概念版 · 在线曲库」入口与内嵌页；界面使用 Miuix 原生控件。
+- **依赖**：`androidx.work:work-runtime-ktx:2.10.0`（AndroidX Apache-2.0）、`com.google.zxing:core:3.5.3`（ZXing Apache-2.0，用于二维码兜底生成）。
+- **已知限制**：未内置任何破解或绕过 VIP；需用户用酷狗概念版 App 扫码登录；真实账号下的 `/v6/priv_url` 取流与每日签到接口结果仍需真机登录后验证。
+
+---
+
+## 0.1.399 · 酷狗概念版取流 20010 修复（概念版免费听授权链 + 登录刷新）
+
+- **问题**：0.1.398 真机扫码登录后播放《晴天》报「播放参数校验失败（20010）」，且账号卡显示「未返回 VIP 凭证」。原因是只走了 `/v6/priv_url` 单一路径、没有 `vip_token`（扫码登录响应未直接带），请求也未携带酷狗网关要求的 Cookie/平台头。
+- **协议修复**（对齐 MIT 许可的 `MakcRe/KuGouMusicApi` v1.6.3 `login_token.js`、`song_auth.js`、`song_url_auth.js`、`song_url.js`、`request.js`、`server.js`）：
+  - `KugouConceptClient.kt`：所有请求补齐 `kg-rc/kg-thash/kg-rec/kg-rf` 头与 lite 平台 Cookie（`KUGOU_API_PLATFORM/MID/GUID/DEV/MAC/WEBGL`、`dfid`、登录后的 `token/userid/vip_type/vip_token/t1`）；解析并保存响应 `Set-Cookie`。
+  - 取流改为三路回退：① 概念版新版「免费听」授权链 `/v1/user_verify → /v1/authorization → /tracker/v5/url`（登录即可取 128K，不依赖 `vip_token`）；② `/v6/priv_url`（`vip` 取账号 `vip_type`，`viptoken` 取账号 `vip_token`）；③ `/v5/url` 兜底。
+  - 实现 `/v5/login_by_token` 刷新登录：概念版 AES-CBC `p3`、随机 `params/pk` 原始 RSA、`t1/t2` 与 `secu_params` 解密，成功后回写 `vip_token/vip_type/t1/token`；`p3` 先按 KuGouMusicApi 传 hex 字符串，失败再兼容 `{str: hex}` 对象重试；加互斥与 45 秒冷却避免并发刷新。
+  - `KugouAuthStore.kt`：新增设备 `webgl` 指纹与账号 `t1` 持久化；`saveLogin` 支持 `t1` 且换号时清理旧号会员字段；新增 `updateLoginSession`。
+  - `KugouCrypto.kt`：新增 AES-CBC/PKCS7 hex 加解密与概念版 RSA 原始加密。
+- **界面**：`KugouMusicScreen.kt` 登录确认后自动刷新登录态并拉 VIP 到期时间；进入页面发现已登录但缺 `vip_token` 时自动补刷；账号状态文案无 `vip_token` 时改为「已登录 · 128K 免费听已启用（每日仍可领 VIP）」。

@@ -199,18 +199,18 @@ internal fun AnimePane(
         }
         return
     }
-    // ===== 332 平板视界：≥600dp 且非书架直达时，左侧番剧列表 / 右侧播放器+详情，默认单栏（仅列表）=====
-    // 点番剧/选集后自动变为双栏；返回上一级回到单栏。手机竖屏与书架直达路径走下面的 NavDisplay 原结构，不受影响。
-    // 340：改用「最短边」(smallestScreenWidthDp) 判断平板——手机横屏宽度虽达 873dp，但最短边仍约 393dp，
-    // 不再被误判成平板两栏。根因：手机播放中转横屏时 widePane 由 false→true，手机分支与平板分支
-    // 共用同一个 catalogStateHolder 且都注册 "anime-catalog" 键，同一帧重复注册 →
-    // IllegalArgumentException: Key anime-catalog was used multiple times → 闪退。
+    // ===== 332/343 平板视界：最短边 ≥600dp 且非书架直达时进入平板专用分支 =====
+    // 340：用「最短边」判断平板，手机横屏（最短边约 393dp）不走这里。
+    // 343：竖屏平板不再左右分栏（单列显示首页/详情/播放页）；横屏列表与详情保留左右两栏，
+    // 但进入播放后隐藏左侧首页，只保留播放页（内部横屏再按 播放器 + 信息 两栏），避免三栏。
     val widePane = animeTabletTwoPane(
         androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp, shelfKey, openDirectlyToPlay,
     )
     if (widePane) {
-        val hasDetail = state.subject != null || episode != null
+        val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+        val tabletLandscape = animeIsLandscape(configuration.screenWidthDp, configuration.screenHeightDp)
         val playingWide = episode != null
+        val hasDetail = state.subject != null || episode != null
         val reportWide by rememberUpdatedState(onPlayerActiveChange)
         DisposableEffect(playingWide) {
             reportWide(playingWide)
@@ -228,33 +228,65 @@ internal fun AnimePane(
         }
         SharedTransitionLayout(Modifier.fillMaxSize()) {
             val shared = this
-            Row(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
-                Box(
-                    Modifier.fillMaxWidth(if (hasDetail) ANIME_TABLET_LIST_WEIGHT else 1f).fillMaxHeight()
-                        .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility),
-                ) {
-                    // 345：左侧恒为番剧首页列表，内容与 subject 无关。原来用 AnimatedContent(targetState=state.subject)
-                    // 会在 subject 由 null→非null 的过渡帧里同时组合「旧内容(null)」和「新内容(非null)」，
-                    // 两帧都注册同一个 SaveableStateProvider("wide-catalog") →
-                    // IllegalArgumentException: Key wide-catalog was used multiple times → 平板上点番剧闪退。
-                    // 改成固定 targetState=Unit（不再随 subject 切换），只保留单一内容节点，同时仍提供
-                    // AnimatedVisibilityScope 供内部 sharedElement 使用。
-                    AnimatedContent(
-                        targetState = Unit,
-                        modifier = Modifier.fillMaxSize(),
-                        label = "tablet-anime-list",
-                    ) {
-                        val visibility = this
-                        catalogStateHolder.SaveableStateProvider("wide-catalog") {
-                            AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility, bottomClearance, enableNavTransition = false)
+            // 343：竖屏（无论目录/详情）与横屏播放都走单列页面；横屏播放时不再把左侧首页留在屏幕上。
+            // 这里用同一个 Box 承载 AnimeWatchPane，竖横屏旋转时播放页不会被搬去别的组合位置重建。
+            if (!tabletLandscape || playingWide) {
+                Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+                    if (episode != null) {
+                        AnimeWatchPane(episode, state, vm, shelf, entries, Modifier.fillMaxSize(), onExit = { vm.dismissSubject() })
+                    } else {
+                        AnimatedContent(
+                            targetState = state.subject,
+                            modifier = Modifier.fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility),
+                            contentKey = { it?.id ?: 0 },
+                            label = "tablet-anime-single",
+                        ) { subj ->
+                            val visibility = this
+                            if (subj == null) {
+                                catalogStateHolder.SaveableStateProvider("tablet-catalog") {
+                                    AnimeHomePane(
+                                        state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility,
+                                        bottomClearance, enableNavTransition = false,
+                                    )
+                                }
+                            } else {
+                                catalogStateHolder.SaveableStateProvider("tablet-detail:${subj.id}") {
+                                    AnimeSubjectPane(
+                                        subj, state, vm, shelf,
+                                        entries.any { it.key == state.detailChapters.selectedKey },
+                                        onOpenSources, Modifier.fillMaxSize(), shared, visibility,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                if (hasDetail) {
-                    Box(Modifier.weight(1f).fillMaxHeight().background(MiuixTheme.colorScheme.surface)) {
-                        if (episode != null) {
-                            AnimeWatchPane(episode, state, vm, shelf, entries, Modifier, onExit = { vm.dismissSubject() })
-                        } else {
+            } else {
+                Row(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+                    Box(
+                        Modifier.fillMaxWidth(if (hasDetail) ANIME_TABLET_LIST_WEIGHT else 1f).fillMaxHeight()
+                            .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility),
+                    ) {
+                        // 345：左侧恒为番剧首页列表，内容与 subject 无关。原来用 AnimatedContent(targetState=state.subject)
+                        // 会在 subject 由 null→非null 的过渡帧里同时组合「旧内容(null)」和「新内容(非null)」，
+                        // 两帧都注册同一个 SaveableStateProvider("wide-catalog") →
+                        // IllegalArgumentException: Key wide-catalog was used multiple times → 平板上点番剧闪退。
+                        // 改成固定 targetState=Unit（不再随 subject 切换），只保留单一内容节点，同时仍提供
+                        // AnimatedVisibilityScope 供内部 sharedElement 使用。
+                        AnimatedContent(
+                            targetState = Unit,
+                            modifier = Modifier.fillMaxSize(),
+                            label = "tablet-anime-list",
+                        ) {
+                            val visibility = this
+                            catalogStateHolder.SaveableStateProvider("wide-catalog") {
+                                AnimeHomePane(state, vm, tabletImport, Modifier.fillMaxSize(), shared, visibility, bottomClearance, enableNavTransition = false)
+                            }
+                        }
+                    }
+                    if (hasDetail) {
+                        Box(Modifier.weight(1f).fillMaxHeight().background(MiuixTheme.colorScheme.surface)) {
                             AnimatedContent(
                                 targetState = state.subject,
                                 modifier = Modifier.fillMaxSize(),
@@ -588,13 +620,15 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
     // 避免整页 verticalScroll 把播放器一起滚出屏幕。
     // 315：最外层改用 Box，好让「封面飞行」覆盖层能画在这一层之上（单层壳：整页只有这一份飞行节点）。
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
-        // 331/332：宽屏（平板/横屏手机）番剧播放页左右两栏；手机单列不变。
-        // 332：左栏播放器铺满左栏黑底居中；右边缘加"收起/展开 + 全屏"玻璃按钮，切换只做尺寸/圆角动画、不重建播放器。
-        // 341：改用「最短边」判断平板——手机横屏宽度虽达 873dp，但最短边仍约 393dp；
-        // 若按 screenWidthDp 判断，竖屏点全屏转横屏时 wideWatch 会瞬间翻 true，播放页从单栏切双栏，
-        // AnimeVideo 被挪到另一个组合位置重建成新实例，fullscreen 状态丢失→Dialog 关闭→DisposableEffect
-        // 把 requestedOrientation 恢复成竖屏，于是"横屏马上回竖、播放器损坏"。按最短边则手机横竖屏都走单栏。
-        val wideWatch = animeUsesWideTwoColumn(androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp)
+        // 331/332：番剧播放页两栏仅在「平板横屏」启用；手机横竖屏、平板竖屏都走单列。
+        // 343：用 shortestWidth 判断平板 + 当前是否横屏；不再只看最短边导致平板竖屏也被拆成两栏。
+        // 播放器/信息改成同一个 BoxWithConstraints 内定位（播放器始终在同一组合位置），
+        // 竖横屏切换或全屏强制转横屏时不会把 AnimeVideo 挪去另一分支重建。
+        val watchConfig = androidx.compose.ui.platform.LocalConfiguration.current
+        val wideWatch = animeUsesWideTwoColumn(
+            watchConfig.smallestScreenWidthDp,
+            animeIsLandscape(watchConfig.screenWidthDp, watchConfig.screenHeightDp),
+        )
         var watchContentExpanded by remember { mutableStateOf(true) }
         var fsRequest by remember { mutableIntStateOf(0) }
         val playerArea: @Composable (Boolean) -> Unit = { fill ->
@@ -767,23 +801,26 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
             }
         }
         }
-        if (wideWatch) {
-            // 左栏宽度比例 0.6(双栏) ↔ 1.0(单栏) 平滑动画；只改容器尺寸，AnimeVideo 复用同一 ExoPlayer。
-            val playerFraction by animateFloatAsState(
-                targetValue = if (watchContentExpanded) ANIME_WIDE_PLAYER_WEIGHT else 1f,
-                animationSpec = tween(320), label = "animeWidePlayerFrac",
-            )
-            val sideCorner by animateDpAsState(
-                targetValue = if (watchContentExpanded) 14.dp else 0.dp,
-                animationSpec = tween(320), label = "animeWidePlayerCorner",
-            )
-            Row(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier.fillMaxWidth(playerFraction).fillMaxHeight()
-                        .clip(RoundedCornerShape(topEnd = sideCorner, bottomEnd = sideCorner))
-                        .background(Color.Black),
-                ) {
-                    playerArea(true)
+        // 343：播放器始终固定在同一个 BoxWithConstraints 的第一个子节点调用，宽屏只是改它的尺寸、
+        // 信息列位置（右侧/下方）。竖横屏切换只改尺寸，不移动 AnimeVideo 组合位置，ExoPlayer 与全屏 Dialog 保持。
+        val playerFraction by animateFloatAsState(
+            targetValue = if (wideWatch && watchContentExpanded) ANIME_WIDE_PLAYER_WEIGHT else 1f,
+            animationSpec = tween(320), label = "animeWidePlayerFrac",
+        )
+        val sideCorner by animateDpAsState(
+            targetValue = if (wideWatch && watchContentExpanded) 14.dp else 0.dp,
+            animationSpec = tween(320), label = "animeWidePlayerCorner",
+        )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val playerWidth = if (wideWatch) maxWidth * playerFraction else maxWidth
+            val playerHeight = if (wideWatch) maxHeight else maxWidth * (9f / 16f)
+            Box(
+                Modifier.size(playerWidth, playerHeight)
+                    .clip(RoundedCornerShape(topEnd = sideCorner, bottomEnd = sideCorner))
+                    .background(Color.Black),
+            ) {
+                playerArea(true)
+                if (wideWatch) {
                     Column(
                         Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -806,14 +843,17 @@ private fun AnimeWatchPane(episode: AnimeEpisode?, state: AnimeUiState, vm: Anim
                         }
                     }
                 }
-                if ((1f - playerFraction) > 0.001f) {
-                    watchContent(Modifier.weight(1f).fillMaxHeight())
-                }
             }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                playerArea(false)
-                watchContent(Modifier.weight(1f))
+            if (wideWatch) {
+                if ((1f - playerFraction) > 0.001f) {
+                    Box(Modifier.fillMaxSize().padding(start = playerWidth)) {
+                        watchContent(Modifier.fillMaxSize())
+                    }
+                }
+            } else {
+                Box(Modifier.fillMaxSize().padding(top = playerHeight)) {
+                    watchContent(Modifier.fillMaxSize())
+                }
             }
         }
 

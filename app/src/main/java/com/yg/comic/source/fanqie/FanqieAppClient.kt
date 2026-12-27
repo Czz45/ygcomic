@@ -128,6 +128,64 @@ internal object FanqieAppClient {
         throw RuntimeException("番茄音频接口失败：${lastError ?: "未知错误"}")
     }
 
+    /** 番茄官方搜索 tab 接口（2=听书）；空包视为设备鉴权失效，重注册一次。 */
+    fun searchTab(query: String, tabType: Int, page: Int = 0, passback: String = ""): String {
+        var lastError: String? = null
+        var forceNewDevice = false
+        repeat(2) { attempt ->
+            val device = ensureDevice(forceNewDevice)
+            val url = "https://reading.snssdk.com/reading/bookapi/search/tab/v?" +
+                buildSearchQuery(device, query, tabType, page, passback)
+            val body = try {
+                signedGet(url)
+            } catch (e: Exception) {
+                lastError = e.message ?: "请求失败"
+                ""
+            }
+            if (body.isNotBlank()) return body
+            lastError = "搜索接口返回空响应（设备鉴权失效）"
+            forceNewDevice = true
+            if (attempt == 0) return@repeat
+        }
+        throw RuntimeException("番茄搜索接口失败：${lastError ?: "未知错误"}")
+    }
+
+    private fun buildSearchQuery(
+        device: Device,
+        query: String,
+        tabType: Int,
+        page: Int,
+        passback: String,
+    ): String {
+        val pairs = ArrayList<Pair<String, String>>(24)
+        pairs += "iid" to device.installId
+        pairs += "device_id" to device.deviceId
+        pairs += "ac" to "wifi"
+        pairs += "channel" to "43536163a"
+        pairs += "aid" to "1967"
+        pairs += "app_name" to "novelapp"
+        pairs += "version_code" to "70132"
+        pairs += "version_name" to "7.0.1.32"
+        pairs += "device_platform" to "android"
+        pairs += "os" to "android"
+        pairs += "ssmix" to "a"
+        pairs += "os_version" to "10"
+        pairs += "device_type" to device.deviceType.ifBlank { "P30" }
+        pairs += "device_brand" to device.deviceBrand.ifBlank { "realme" }
+        pairs += "update_version_code" to "70132"
+        pairs += "manifest_version_code" to "70132"
+        pairs += "pv_player" to "70132"
+        pairs += "query" to query
+        pairs += "passback" to passback.ifBlank { page.toString() }
+        pairs += "selected_items" to ""
+        pairs += "tab_type" to tabType.toString()
+        return pairs.joinToString("&") { (k, v) ->
+            val ek = URLEncoder.encode(k, "UTF-8")
+            val ev = URLEncoder.encode(v, "UTF-8")
+            "$ek=$ev"
+        }
+    }
+
     // ---------- 设备注册 / 缓存 ----------
 
     private fun ensureDevice(forceNew: Boolean): Device {

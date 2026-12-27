@@ -14,8 +14,8 @@ android {
         applicationId = "com.yg.comic"
         minSdk = 33 // This internal build uses the RC02 blur library.
         targetSdk = 35
-        versionCode = 390
-        versionName = "0.1.390"
+        versionCode = 405
+        versionName = "0.1.405"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             // 闁告瑦鍨电粩鐑藉礌閸涱厼娑ч悽顖ゅ濠€锟犲嫉?arm64闁挎稒绋掑﹢浼村捶閻楀煬渚€骞忛悢閿嬬彜閻庡湱鍋炵粊鎾籍閺堢數鐐?-PincludeEmulatorAbi 闁告梻濮村ú?x86_64闁?
@@ -29,7 +29,6 @@ android {
             cmake {
                 cppFlags += "-std=c++17"
                 arguments += "-DANDROID_STL=c++_shared"
-                cFlags += "-fopenmp"
                 cppFlags += "-fopenmp -static-openmp"
             }
         }
@@ -105,6 +104,8 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.hls)
     implementation(libs.androidx.media3.datasource.okhttp)
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("com.google.zxing:core:3.5.3")
     implementation(libs.androidx.webkit)
     constraints { implementation(libs.guava.android) }
 
@@ -126,6 +127,8 @@ dependencies {
 
     // Mihon/Tachiyomi 闁圭鏅涢惈宥嗘交閹邦垼鏀介柣婊庡灠椤ｃ劑鏁嶉崼鐔封挅閻?APK 閺夆晜鍔橀、鎴﹀籍閺堢數璐╅悹褎鐗炵换鏍ㄧ濞戞碍鍩傞悗鍦仜閻ゅ嫰鎮崇敮顔剧濞戞挸绉烽崗姗€鎮介妸褏妞介悹鍥ㄥ灦濠€?stub闁?
     implementation(libs.okhttp)
+    // 红果短剧官方匿名接口 SDK（Apache-2.0，https://github.com/beilunyang/openhongguo）
+    implementation("io.github.beilunyang:openhongguo:0.4.2")
     implementation(libs.okhttp.brotli)
     // okhttp-zstd 闁告瑯浜欑换姘舵偩?okhttp3.zstd.Zstd 閺夆晜鐟ら柌婊呯尵娴兼瑧绀塎ihon 闁圭鏅涢惈宥夊箰婢跺矁顫﹂柛姘Т缁扁晠鎮介妸銉ф殜闁?
     // 闁圭儤甯″▍?zstd-kmp native闁挎稒顒bzstd-kmp.so 闁革负鍔戦崕鎾礆閸℃瑦鍩傞柡鍫ｆ〃缁变即宕?createJniZstd 闁?abort闁?
@@ -148,6 +151,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20231013")
 }
 
 

@@ -5,6 +5,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import com.yg.comic.music.kugou.KugouConceptClient
+import com.yg.comic.music.kugou.KugouSong
+import com.yg.comic.music.kugou.KugouTrackCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -70,6 +73,11 @@ class LyricRepository(private val context: Context) {
         // 不再沿用 379 及之前的 hashCode 文件（旧缓存可能因本地 LRC 串歌被污染）。
         val key = cacheKey(trackUri)
         val tried = ArrayList<String>()
+        // 听书章节不参与音乐歌词匹配：章节名/书名容易被歌词库误配成同名歌曲，
+        // 听书队列即使被误开进歌词页也绝不联网搜歌、不显示别的歌的歌词。
+        if (folderUri?.startsWith("audiobook:") == true) {
+            return@withContext Result(null, listOf("audiobook_skip"))
+        }
 
         // 0) 本地 .lrc 永远优先（不读网络缓存、不发网络请求）
         val local = try {
@@ -96,6 +104,35 @@ class LyricRepository(private val context: Context) {
         diskGet(key, trackUri)?.let { d ->
             synchronized(mem) { mem[key] = d }
             return@withContext Result(d, tried + "disk")
+        }
+
+        // 1.5) 酷狗概念版在线曲目：直接用精确 hash + album_audio_id 取官方歌词，避免同名误配
+        if (KugouTrackCodec.isKugouUri(trackUri)) {
+            val ref = KugouTrackCodec.decode(trackUri)
+            if (ref != null) {
+                val exact = netTry {
+                    val song = KugouSong(
+                        hash = ref.hash,
+                        albumAudioId = ref.albumAudioId,
+                        mixSongId = ref.mixSongId,
+                        title = title,
+                        artist = artist,
+                        album = "",
+                        durationMs = if (durationMs > 0L) durationMs else ref.durationMs,
+                        coverUrl = ref.coverUrl,
+                    )
+                    KugouConceptClient.get(context).lyricText(song)
+                }
+                if (!exact.isNullOrBlank()) {
+                    val kLines = LyricParser.fixLastLineEnd(LyricParser.parseLrc(exact), durationMs)
+                    if (kLines.isNotEmpty()) {
+                        val doc = LyricDocument(kLines, LyricSourceKind.KUGOU_LRC, sourceTag = "kugou_exact")
+                        save(key, doc, trackUri, title, artist)
+                        return@withContext Result(doc, tried + "kugou_exact")
+                    }
+                }
+            }
+            tried.add("kugou_exact")
         }
 
         // 2) AMLL
@@ -186,6 +223,7 @@ class LyricRepository(private val context: Context) {
      */
     private fun findLocalLrc(trackUri: String, folderUri: String?, artist: String = ""): LocalLookupResult {
         val u = Uri.parse(trackUri)
+        if (u.scheme == "kugou") return LocalLookupResult(null, "local_online_skip")
         val seg = u.lastPathSegment
         val base = LyricMatch.localBaseName(seg)
         if (base.isEmpty()) return LocalLookupResult(null, "local_nofile")

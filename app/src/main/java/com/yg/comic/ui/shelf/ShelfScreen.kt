@@ -51,7 +51,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yg.comic.R
 import com.yg.comic.anime.AnimeShelfEntry
@@ -64,6 +66,7 @@ import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import com.yg.comic.music.LocalMusicPane
 import com.yg.comic.music.MusicScanner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
@@ -173,6 +176,8 @@ internal fun ShelfScreen(
     val sort by vm.sort.collectAsState()
     val folderSorts by vm.folderSorts.collectAsState()
     val animeEntries by animeShelf.entries.collectAsStateWithLifecycle()
+    val musicTracks by repo.musicTracks.collectAsStateWithLifecycle(initialValue = emptyList())
+    val musicOnly = filter == SHELF_MUSIC_CONTENT
     val animeOnly = filter == SHELF_ANIME_CONTENT
     val sortedAnime = remember(animeEntries, sort) {
         when (sort) {
@@ -220,7 +225,7 @@ internal fun ShelfScreen(
                 if (found.isNotEmpty()) {
                     repo.deleteMusicFolders(listOf(uri.toString()))
                     repo.addMusicTracks(found)
-                    musicScanMsg = "已添加 ${found.size} 首到音乐页"
+                    musicScanMsg = "已添加 ${found.size} 首到资源库音乐"
                 } else {
                     musicScanMsg = "该文件夹未找到音频文件"
                 }
@@ -244,7 +249,11 @@ internal fun ShelfScreen(
     val scrollBehavior = MiuixScrollBehavior()
     var gridScrolled by remember(layer.folderId) { mutableStateOf(false) }
     val hasAnimeCards = showAnime && path.isEmpty() && sortedAnime.isNotEmpty()
-    val hasGrid = if (animeOnly) hasAnimeCards else collections.isNotEmpty() || books.isNotEmpty() || hasAnimeCards
+    val hasGrid = when {
+        musicOnly -> musicTracks.isNotEmpty()
+        animeOnly -> hasAnimeCards
+        else -> collections.isNotEmpty() || books.isNotEmpty() || hasAnimeCards
+    }
     val title = path.lastOrNull()?.second ?: "资源库"
 
     Scaffold(
@@ -272,24 +281,31 @@ internal fun ShelfScreen(
                         Icon(Icons.Filled.RecordVoiceOver, contentDescription = "朗读设置")
                     }
                     Spacer(Modifier.width(6.dp))
-                    GlassIconButton(
-                        onClick = filterMenu::open,
-                        modifier = Modifier.glassPopupAnchor(filterMenu.anchor, cornerRadius = 24.dp, floating = true),
-                    ) {
-                        Icon(
-                            Icons.Filled.FilterList,
-                            contentDescription = "排序",
-                            modifier = Modifier.glassPopupAnchorContent(filterMenu.anchor),
-                        )
+                    if (!musicOnly) {
+                        GlassIconButton(
+                            onClick = filterMenu::open,
+                            modifier = Modifier.glassPopupAnchor(filterMenu.anchor, cornerRadius = 24.dp, floating = true),
+                        ) {
+                            Icon(
+                                Icons.Filled.FilterList,
+                                contentDescription = "排序",
+                                modifier = Modifier.glassPopupAnchorContent(filterMenu.anchor),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
                     }
-                    Spacer(Modifier.width(6.dp))
                     GlassIconButton(onClick = { showAddMenu = true }) {
                         Icon(Icons.Filled.Add, contentDescription = "添加")
                     }
                 },
                 bottomContent = {
                     if (!mergeMode) {
-                        ContentTypeTabs(contentTypes, filter, onSelect = { vm.setFilter(it) })
+                        ContentTypeTabs(
+                            contentTypes,
+                            filter,
+                            onSelect = { vm.setFilter(it) },
+                            separatorAfter = SHELF_MUSIC_CONTENT,
+                        )
                     } else {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -313,7 +329,14 @@ internal fun ShelfScreen(
                 .then(if (supportsGlass) Modifier.layerBackdrop(shelfBackdrop) else Modifier)
                 .background(MiuixTheme.colorScheme.surface),
         ) {
-            if (animeOnly && !hasAnimeCards) {
+            if (musicOnly) {
+                LocalMusicPane(
+                    repo = repo,
+                    bottomClearance = bottomClearance,
+                    onAddFolder = { musicFolderPicker.launch(null) },
+                    modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+                )
+            } else if (animeOnly && !hasAnimeCards) {
                 Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = bottomClearance), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.anime_shelf_empty))
                 }
@@ -601,7 +624,7 @@ internal fun ShelfScreen(
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text("添加歌曲文件夹", fontSize = MiuixTheme.textStyles.body1.fontSize)
-                        Text("递归扫描文件夹内音频，进「音乐」页", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Text("递归扫描文件夹内音频，进资源库「音乐」标签", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                     Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
@@ -872,15 +895,20 @@ private fun BookCard(
     } else Modifier
     val currentClick by rememberUpdatedState(onClick)
     val currentLongPress by rememberUpdatedState(onLongPress)
-    // 取消外层圆角矩形底框：封面直接显示，整块可点击/长按；合并模式用细边框表示选中。
+    // 极简封面流：整张书卡保留一圈极淡的浅灰圆角描边包住封面与文字，不用投影、不用蓝色外框；
+    // 封面不加角标，类型与进度合并成一行左对齐纯文字，短书名不再预留两行高度。
+    val cardShape = RoundedCornerShape(18.dp)
+    val borderColor = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .border(if (selected) 2.dp else 0.dp, MiuixTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+            .clip(cardShape)
+            .background(MiuixTheme.colorScheme.surface)
+            .border(if (selected) 2.dp else 1.dp, borderColor, cardShape)
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { currentClick() }, onLongPress = { currentLongPress() })
-            },
+            }
+            .padding(5.dp),
     ) {
         Box {
             AsyncImage(
@@ -898,11 +926,31 @@ private fun BookCard(
             if (srProgress.state == SrState.RUNNING) {
                 SrAuraGlow()
             }
-            if (book.favorite) {
-                Icon(Icons.Filled.Star, contentDescription = "收藏", tint = androidx.compose.ui.graphics.Color(0xFFFFD54F),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp))
+            // 只有本地书才标示：网络书是默认来源，不再满屏挂「网」角标；本地书留一个小「本地」提示。
+            if (!isNetwork) {
+                Box(
+                    Modifier.align(Alignment.TopStart).padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.52f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "本地",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
             }
-            // 超分进行中：封面底部白色进度方块，显示已超分百分比（与右下角媒体字形、左上角"网"错开，放 BottomStart）
+            if (book.favorite) {
+                Icon(
+                    Icons.Filled.Star, contentDescription = "收藏",
+                    tint = Color(0xFFFFD54F),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp),
+                )
+            }
+            // 超分进行中：封面底部白色进度方块，显示已超分百分比（放 BottomStart）
             val srRunning = srProgress.state == SrState.RUNNING
             val srPaused = srProgress.state == SrState.PAUSED
             val srDone = srProgress.state == SrState.DONE && srProgress.total > 0
@@ -910,12 +958,12 @@ private fun BookCard(
                 Box(
                     Modifier.align(Alignment.BottomStart).padding(6.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.88f)),
+                        .background(Color.White.copy(alpha = 0.88f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         if (srPaused) "超分已暂停 ${srProgress.percent}%" else "超分 ${srProgress.percent}%",
-                        color = androidx.compose.ui.graphics.Color(0xFF1565C0),
+                        color = Color(0xFF1565C0),
                         fontSize = MiuixTheme.textStyles.footnote2.fontSize,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
@@ -928,24 +976,29 @@ private fun BookCard(
                         .padding(top = 6.dp, end = if (book.favorite) 30.dp else 6.dp)
                         .size(20.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(androidx.compose.ui.graphics.Color(0xFF1565C0).copy(alpha = 0.92f)),
+                        .background(Color(0xFF1565C0).copy(alpha = 0.92f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Filled.PlayArrow, contentDescription = "已超分",
-                        tint = androidx.compose.ui.graphics.Color.White,
+                        tint = Color.White,
                         modifier = Modifier.size(16.dp),
                     )
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            Modifier.fillMaxWidth().padding(top = 8.dp, start = 2.dp, end = 2.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(
                 book.title,
-                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 fontSize = MiuixTheme.textStyles.body2.fontSize,
+                lineHeight = MiuixTheme.textStyles.body2.fontSize * 1.25f,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth(),
             )
             val total = book.pageCount
@@ -956,19 +1009,15 @@ private fun BookCard(
                 total > 0 -> "已读 ${(((read + 1).toDouble() / total) * 100).toInt().coerceIn(0, 100)}%"
                 else -> "已读到第 ${read + 1} 页"
             }
+            // 类型 + 进度收成一行纯文字，例如「小说 · 看到第 3 章」；未读只留类型，不再用胶囊/标签。
+            val meta = if (status == "未读") book.mediaType.label else "${book.mediaType.label} · $status"
             Text(
-                status,
+                meta,
                 fontSize = MiuixTheme.textStyles.footnote2.fontSize,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                if (isNetwork) "网络 · ${book.mediaType.label}" else book.mediaType.label,
-                fontSize = MiuixTheme.textStyles.footnote2.fontSize,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

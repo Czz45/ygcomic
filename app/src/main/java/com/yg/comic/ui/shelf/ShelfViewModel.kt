@@ -146,8 +146,11 @@ internal fun sortShelfBooks(books: List<Book>, mode: SortMode, progress: Map<Lon
 
 internal const val SHELF_ALL_CONTENT = "全部"
 internal const val SHELF_ANIME_CONTENT = "番剧"
+internal const val SHELF_MUSIC_CONTENT = "音乐"
 
 internal fun shelfContentTypes(books: List<Book>, showAnime: Boolean): List<String> = buildList {
+    // 本地音乐在资源库里单独占一个标签，排在「全部」前面，不混进「全部」书籍网格。
+    if (SHELF_MUSIC_CONTENT !in this) add(SHELF_MUSIC_CONTENT)
     add(SHELF_ALL_CONTENT)
     add(MediaType.NOVEL.label)
     add(MediaType.COMIC.label)
