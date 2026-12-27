@@ -11,27 +11,32 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -42,7 +47,6 @@ import com.yg.comic.diagnostics.AppDiagnostics
 import com.yg.comic.diagnostics.DiagSession
 import com.yg.comic.ui.components.ActionProgressRow
 import com.yg.comic.ui.components.DialogActions
-import com.yg.comic.ui.components.LargeTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,6 +61,8 @@ private data class AboutProject(
     val desc: String,
     val url: String,
 )
+
+private const val REPO_URL = "https://github.com/Czz45/ygcomic"
 
 /** 用到的开源项目与参考项目（来源/许可详见仓库 docs/THIRD_PARTY_PORTS.md 与 THIRD_PARTY_NOTICES.md）。 */
 private val referencedProjects = listOf(
@@ -155,7 +161,10 @@ private val dependencyProjects = listOf(
     ),
 )
 
-/** 关于二级页：Miuix 彩虹底色头部 + 版本更新 + 开源/参考项目 + 诊断日志。 */
+/**
+ * 关于二级页：参考澎湃「我的设备」的整页柔光彩虹渐变头部。
+ * 顶部粉→紫→蓝渐变铺满屏幕，居中大标题配版本号，下面白色胶囊更新按钮与圆角信息卡。
+ */
 @Composable
 internal fun AboutScreen(
     repo: BookRepository,
@@ -166,51 +175,100 @@ internal fun AboutScreen(
     val context = LocalContext.current
     val betaChannel by vm.betaChannel.collectAsState()
     val updateState by vm.updateState.collectAsState()
+    val pageBg = MiuixTheme.colorScheme.background
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    SettingsSubPage(title = "关于", onBack = { nav.popBackStack() }) {
-        item { RainbowHeroCard(versionName = vm.versionName, versionCode = vm.versionCode) }
-        item { SectionTitle("版本更新") }
-        item {
-            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                SwitchPreference(
-                    checked = betaChannel,
-                    onCheckedChange = { vm.setBetaChannel(it) },
-                    title = "测试版更新通道",
-                    summary = if (betaChannel) "已开启：检测最新测试版（含 prerelease）"
-                    else "已关闭：只检测正式版本",
-                    startAction = { PrefIcon(Icons.Filled.Science) },
+    Box(Modifier.fillMaxSize().background(pageBg)) {
+        AboutGradientBackdrop(pageBg)
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = statusTop + 52.dp,
+                bottom = navBottom + 32.dp,
+            ),
+        ) {
+            item {
+                AboutHero(
+                    versionName = vm.versionName,
+                    versionCode = vm.versionCode,
+                    betaChannel = betaChannel,
+                    updateState = updateState,
+                    onCheckUpdate = { vm.checkUpdate() },
                 )
-                when (val st = updateState) {
-                    is SettingsViewModel.UpdateState.Checking -> ActionProgressRow(
-                        title = "检查更新",
-                        label = "正在检测最新版本…",
-                        progress = null,
-                        modifier = Modifier.padding(6.dp),
+            }
+            item {
+                Spacer(Modifier.height(18.dp))
+                AboutInfoCard(
+                    rows = listOf(
+                        AboutInfoRow("应用名称", "万象阅读 YGComic"),
+                        AboutInfoRow("当前版本", "v${vm.versionName} (${vm.versionCode})"),
+                        AboutInfoRow("更新通道", if (betaChannel) "测试版" else "正式版"),
+                        AboutInfoRow("项目仓库", "Czz45/ygcomic", onClick = { openUrl(context, REPO_URL) }),
+                    ),
+                )
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                AboutBrandCard()
+            }
+            item { AboutSectionLabel("版本更新") }
+            item {
+                AboutCard {
+                    SwitchPreference(
+                        checked = betaChannel,
+                        onCheckedChange = { vm.setBetaChannel(it) },
+                        title = "测试版更新通道",
+                        summary = if (betaChannel) "已开启：检查更新时检测最新测试版（含 prerelease）"
+                        else "已关闭：只检测正式版本",
+                        startAction = { PrefIcon(Icons.Filled.Science) },
                     )
-                    is SettingsViewModel.UpdateState.Downloading -> ActionProgressRow(
-                        title = "下载更新",
-                        label = "已下载 ${st.progress}%…",
-                        progress = st.progress / 100f,
-                        modifier = Modifier.padding(6.dp),
-                    )
-                    else -> ArrowPreference(
-                        title = "检查更新",
-                        summary = "当前 v${vm.versionName} (${vm.versionCode}) · 检测${if (betaChannel) "测试版" else "正式版"} · 点击检测",
-                        startAction = { PrefIcon(Icons.Filled.SystemUpdate) },
-                        onClick = { vm.checkUpdate() },
-                    )
+                    when (val st = updateState) {
+                        is SettingsViewModel.UpdateState.Checking -> ActionProgressRow(
+                            title = "检查更新",
+                            label = "正在检测最新版本…",
+                            progress = null,
+                            modifier = Modifier.padding(6.dp),
+                        )
+                        is SettingsViewModel.UpdateState.Downloading -> ActionProgressRow(
+                            title = "下载更新",
+                            label = "已下载 ${st.progress}%…",
+                            progress = st.progress / 100f,
+                            modifier = Modifier.padding(6.dp),
+                        )
+                        else -> Unit
+                    }
+                }
+            }
+            item { AboutSectionLabel("参考与移植项目") }
+            item { AboutProjectList(referencedProjects) }
+            item { AboutSectionLabel("主要开源依赖") }
+            item { AboutProjectList(dependencyProjects) }
+            item { AboutSectionLabel("诊断") }
+            item {
+                AboutCard {
+                    DiagnosticLogPreference(embedded = true)
                 }
             }
         }
-        item { SectionTitle("参考与移植项目") }
-        items(referencedProjects) { project -> ProjectRow(project) }
-        item { SectionTitle("主要开源依赖") }
-        items(dependencyProjects) { project -> ProjectRow(project) }
-        item { SectionTitle("诊断") }
-        item {
-            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                DiagnosticLogPreference(embedded = true)
-            }
+
+        // 固定返回箭头，与澎湃「我的设备」左上角保持同一位置
+        Box(
+            Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 4.dp, top = 4.dp)
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable { nav.popBackStack() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.ArrowBack,
+                contentDescription = "返回",
+                tint = Color(0xFF17181C),
+                modifier = Modifier.size(26.dp),
+            )
         }
     }
 
@@ -252,133 +310,286 @@ internal fun AboutScreen(
     }
 }
 
+/** 整页头部柔光彩虹背景：左上粉、左中紫、左下蓝，向右下淡出到页面底色。 */
 @Composable
-private fun ProjectRow(project: AboutProject) {
-    val context = LocalContext.current
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        ArrowPreference(
-            title = project.name,
-            summary = project.desc,
-            onClick = {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(project.url)))
-                }.onFailure {
-                    Toast.makeText(context, "没有可打开链接的浏览器", Toast.LENGTH_SHORT).show()
-                }
-            },
+private fun AboutGradientBackdrop(pageBg: Color) {
+    Canvas(Modifier.fillMaxSize()) {
+        drawRect(pageBg)
+        val w = size.width
+        val heroH = 740.dp.toPx()
+
+        // 柔和底色
+        drawRect(
+            brush = Brush.verticalGradient(
+                listOf(Color(0xFFFFF6FA), Color(0xFFF6F0FF), pageBg),
+                startY = 0f,
+                endY = heroH,
+            ),
+            topLeft = Offset.Zero,
+            size = Size(w, heroH),
+        )
+
+        fun blob(cx: Float, cy: Float, radius: Float, color: Color, alpha: Float) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(color.copy(alpha = alpha), color.copy(alpha = 0f)),
+                    center = Offset(cx, cy),
+                    radius = radius,
+                ),
+                radius = radius,
+                center = Offset(cx, cy),
+            )
+        }
+
+        blob(w * 0.02f, heroH * 0.04f, w * 0.70f, Color(0xFFFF9CBF), 0.62f)
+        blob(w * 0.98f, heroH * 0.05f, w * 0.62f, Color(0xFFFFC7D4), 0.55f)
+        blob(w * 0.18f, heroH * 0.27f, w * 0.68f, Color(0xFFB9A4FF), 0.78f)
+        blob(w * 0.00f, heroH * 0.54f, w * 0.64f, Color(0xFF92B5FF), 0.72f)
+        blob(w * 0.90f, heroH * 0.40f, w * 0.58f, Color(0xFFFFE1EB), 0.72f)
+        blob(w * 0.45f, heroH * 0.10f, w * 0.46f, Color(0xFFFFD4E1), 0.50f)
+
+        // 底部渐隐到页面底色
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.Transparent, pageBg),
+                startY = heroH * 0.68f,
+                endY = heroH,
+            ),
+            topLeft = Offset(0f, heroH * 0.60f),
+            size = Size(w, heroH * 0.40f),
         )
     }
 }
 
-/**
- * 关于页头图：参考澎湃「我的设备」的彩虹底色卡片，Miuix 圆角 + 柔和彩虹光斑 + 白色玻璃带。
- */
 @Composable
-private fun RainbowHeroCard(versionName: String, versionCode: Int) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .height(196.dp)
-            .clip(RoundedCornerShape(30.dp)),
+private fun AboutHero(
+    versionName: String,
+    versionCode: Int,
+    betaChannel: Boolean,
+    updateState: SettingsViewModel.UpdateState,
+    onCheckUpdate: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 70.dp, bottom = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawRect(
-                Brush.linearGradient(
-                    listOf(Color(0xFFFFF1F4), Color(0xFFEEF5FF), Color(0xFFF1FDF6)),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                ),
-            )
-            fun blob(cx: Float, cy: Float, r: Float, color: Color) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = 0.78f), color.copy(alpha = 0f)),
-                        center = Offset(cx, cy),
-                        radius = r,
-                    ),
-                    radius = r,
-                    center = Offset(cx, cy),
-                )
-            }
-            val w = size.width
-            val h = size.height
-            blob(w * 0.10f, h * 0.18f, w * 0.46f, Color(0xFFFF8FB1))
-            blob(w * 0.48f, h * 0.02f, w * 0.44f, Color(0xFFFFC56E))
-            blob(w * 0.98f, h * 0.28f, w * 0.46f, Color(0xFF74CAFF))
-            blob(w * 0.86f, h * 0.96f, w * 0.48f, Color(0xFFA589F8))
-            blob(w * 0.28f, h * 0.98f, w * 0.46f, Color(0xFF7BE8B8))
-            // 斜向白色玻璃带，增加「我的设备」那种通透反光感
-            drawCircle(
+        Text(
+            text = "YGComic",
+            style = TextStyle(
+                fontSize = 46.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Serif,
+                letterSpacing = 1.sp,
                 brush = Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.60f), Color.White.copy(alpha = 0.04f)),
-                    start = Offset(w * 0.2f, 0f),
-                    end = Offset(w * 0.9f, h),
+                    listOf(Color(0xFF33226F), Color(0xFF6A2C7C), Color(0xFFA83D72)),
                 ),
-                radius = size.minDimension * 0.62f,
-                center = Offset(w * 0.72f, h * 0.86f),
-                alpha = 0.72f,
+            ),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "版本 ${versionName} (${versionCode})",
+            fontSize = 15.sp,
+            letterSpacing = 2.sp,
+            color = Color(0xFF6F627A),
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(80.dp))
+
+        val pillLabel = when (updateState) {
+            is SettingsViewModel.UpdateState.Checking -> "正在检测最新版本…"
+            is SettingsViewModel.UpdateState.Downloading -> "正在下载更新 ${updateState.progress}%"
+            is SettingsViewModel.UpdateState.Found -> "发现新版本 v${updateState.release.version}"
+            else -> "检查更新"
+        }
+        val pillEnabled = updateState !is SettingsViewModel.UpdateState.Checking &&
+            updateState !is SettingsViewModel.UpdateState.Downloading
+        val pillShape = RoundedCornerShape(24.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 56.dp)
+                .height(58.dp)
+                .clip(pillShape)
+                .background(Color.White.copy(alpha = 0.72f))
+                .border(1.dp, Color.White.copy(alpha = 0.55f), pillShape)
+                .then(if (pillEnabled) Modifier.clickable { onCheckUpdate() } else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = pillLabel,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF17181C),
             )
         }
-        Column(
-            Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(48.dp).clip(RoundedCornerShape(15.dp))
-                        .background(Color.White.copy(alpha = 0.86f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.AutoStories,
-                        contentDescription = null,
-                        tint = Color(0xFF2F66F6),
-                        modifier = Modifier.size(27.dp),
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(
-                        "万象阅读",
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF17181C),
-                    )
-                    Text(
-                        "YGComic",
-                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
-                        color = Color(0xAA17181C),
-                    )
-                }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (betaChannel) "测试版通道已开启" else "正式版通道",
+            fontSize = 12.sp,
+            color = Color(0x996F627A),
+        )
+    }
+}
+
+private data class AboutInfoRow(
+    val label: String,
+    val value: String,
+    val onClick: (() -> Unit)? = null,
+)
+
+@Composable
+private fun AboutCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun AboutInfoCard(rows: List<AboutInfoRow>) {
+    AboutCard {
+        rows.forEachIndexed { index, row ->
+            val click = row.onClick
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (click != null) Modifier.clickable { click() } else Modifier)
+                    .padding(horizontal = 18.dp, vertical = 17.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = row.label,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onBackground,
+                )
                 Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.62f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        "Android",
-                        fontSize = MiuixTheme.textStyles.footnote2.fontSize,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xCC17181C),
+                Text(
+                    text = row.value,
+                    fontSize = 15.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                )
+                if (click != null) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-            Column {
-                Text(
-                    "v$versionName ($versionCode)",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF17181C),
-                )
-                Text(
-                    "小说 · 漫画 · 番剧 · 短剧 · 听书 · 音乐",
-                    fontSize = MiuixTheme.textStyles.footnote1.fontSize,
-                    color = Color(0xB317181C),
+            if (index < rows.lastIndex) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .height(0.5.dp)
+                        .background(MiuixTheme.colorScheme.onBackground.copy(alpha = 0.06f)),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AboutBrandCard() {
+    AboutCard {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 20.dp)) {
+            Text(
+                text = "万象阅读",
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Serif,
+                color = MiuixTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "小说 · 漫画 · 番剧 · 短剧 · 听书 · 音乐",
+                fontSize = 14.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "一个整合多源内容的个人阅读器，把阅读、听书、追番、短剧与音乐收在同一个地方。",
+                fontSize = 14.sp,
+                lineHeight = 22.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutSectionLabel(text: String) {
+    Text(
+        text = text,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = MiuixTheme.colorScheme.onBackground.copy(alpha = 0.55f),
+        modifier = Modifier.padding(start = 26.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun AboutProjectList(projects: List<AboutProject>) {
+    val context = LocalContext.current
+    AboutCard {
+        projects.forEachIndexed { index, project ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { openUrl(context, project.url) }
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = project.name,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onBackground,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = project.desc,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.6f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (index < projects.lastIndex) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .height(0.5.dp)
+                        .background(MiuixTheme.colorScheme.onBackground.copy(alpha = 0.06f)),
+                )
+            }
+        }
+    }
+}
+
+private fun openUrl(context: Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }.onFailure {
+        Toast.makeText(context, "没有可打开链接的浏览器", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -423,9 +634,7 @@ private fun DiagnosticLogPreference(embedded: Boolean = false) {
     if (embedded) {
         entry()
     } else {
-        Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-            entry()
-        }
+        AboutCard { entry() }
     }
     if (sessions.isNotEmpty()) {
         OverlayDialog(show = true, title = "诊断日志", onDismissRequest = { sessions = emptyList() }) {

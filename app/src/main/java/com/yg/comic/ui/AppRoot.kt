@@ -406,9 +406,8 @@ fun AppRoot(store: SettingsStore) {
                 }
             }
             composable("settings_about") {
-                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
-                    AboutScreen(repo, store, navController)
-                }
+                // 铺到底部与状态栏后面，让关于页整页彩虹渐变与澎湃「我的设备」一致
+                AboutScreen(repo, store, navController)
             }
             composable(
                 route = "reader/{bookId}",
