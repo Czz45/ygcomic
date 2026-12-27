@@ -66,6 +66,8 @@ import com.yg.comic.anime.AnimeUiState
 import com.yg.comic.anime.AnimeViewModel
 import com.yg.comic.anime.BangumiMode
 import com.yg.comic.anime.BangumiTitle
+import com.yg.comic.shared.ui.AppWidthClass
+import com.yg.comic.shared.ui.appWidthClassFor
 import com.yg.comic.ui.NAV_MS
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -98,7 +100,7 @@ internal fun AnimeHomePane(
     val browse by vm.browse.collectAsState()
     // 338：手机布局下顶部有 HomeScreen 的「小说/听书/漫画/短剧/番剧」横条（≈48dp）盖在本页之上，
     // 本页父级已做过状态栏 inset，这里再让出一条 tab 高度，避免搜索框被压住、文字重影。
-    val topTabInset = if (LocalConfiguration.current.screenWidthDp < 600) 48.dp else 0.dp
+    val topTabInset = if (appWidthClassFor(LocalConfiguration.current.screenWidthDp.dp) == AppWidthClass.Compact) 48.dp else 0.dp
     var query by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable { mutableStateOf(0) }
     var calendarOpen by rememberSaveable { mutableStateOf(false) }

@@ -44,7 +44,7 @@ fun main(args: Array<String>) {
             icon = painterResource("ygcomic_icon.png"),
         ) {
             LaunchedEffect(Unit) {
-                window.minimumSize = Dimension(1100, 720)
+                window.minimumSize = Dimension(480, 640)
             }
             App(state)
         }

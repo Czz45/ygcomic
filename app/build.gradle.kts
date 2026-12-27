@@ -14,8 +14,8 @@ android {
         applicationId = "com.yg.comic"
         minSdk = 33 // This internal build uses the RC02 blur library.
         targetSdk = 35
-        versionCode = 407
-        versionName = "0.1.407"
+        versionCode = 408
+        versionName = "0.2.0"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             // 闁告瑦鍨电粩鐑藉礌閸涱厼娑ч悽顖ゅ濠€锟犲嫉?arm64闁挎稒绋掑﹢浼村捶閻楀煬渚€骞忛悢閿嬬彜閻庡湱鍋炵粊鎾籍閺堢數鐐?-PincludeEmulatorAbi 闁告梻濮村ú?x86_64闁?
@@ -88,6 +88,7 @@ kotlin {
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
+    implementation(project(":shared"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtime.ktx)

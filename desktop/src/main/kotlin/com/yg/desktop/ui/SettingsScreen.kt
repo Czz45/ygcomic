@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yg.comic.source.SourceEngine
 import com.yg.desktop.AppState
+import com.yg.desktop.Screen
 import com.yg.desktop.data.AppPaths
 import java.awt.Desktop
 import top.yukonga.miuix.kmp.basic.Icon
@@ -90,6 +92,17 @@ fun SettingsScreen(state: AppState) {
                                 .onFailure { state.showToast("无法打开目录：${it.message}") }
                         },
                         icon = Icons.Filled.FolderOpen,
+                    )
+                }
+            }
+
+            SettingsCard("关于") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    InfoRow(label = "当前版本", value = "0.2.0-preview · 与 Android 共用 :shared")
+                    SoftButton(
+                        text = "关于万象阅读",
+                        onClick = { state.navigate(Screen.About) },
+                        icon = Icons.Filled.Info,
                     )
                 }
             }

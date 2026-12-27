@@ -41,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yg.comic.shared.ui.AdaptiveWidthProvider
+import com.yg.comic.shared.ui.AppWidthClass
 import com.yg.desktop.AppState
 import com.yg.desktop.Screen
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -55,49 +57,54 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun App(state: AppState) {
     YgTheme {
-        val colors = MiuixTheme.colorScheme
-        Box(Modifier.fillMaxSize().background(colors.surface)) {
-            if (state.screen == Screen.Reader) {
-                ReaderScreen(state)
-            } else {
-                Row(Modifier.fillMaxSize()) {
-                    SideRail(state)
-                    Column(Modifier.weight(1f).fillMaxHeight()) {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            when (state.screen) {
-                                Screen.Library -> LibraryScreen(state)
-                                Screen.Search -> SearchScreen(state)
-                                Screen.Music -> MusicScreen(state)
-                                Screen.Settings -> SettingsScreen(state)
-                                Screen.Reader -> Unit
+        AdaptiveWidthProvider(modifier = Modifier.fillMaxSize()) { widthClass ->
+            val colors = MiuixTheme.colorScheme
+            val useSideRail = widthClass == AppWidthClass.Expanded
+            Box(Modifier.fillMaxSize().background(colors.surface)) {
+                if (state.screen == Screen.Reader) {
+                    ReaderScreen(state)
+                } else {
+                    Row(Modifier.fillMaxSize()) {
+                        if (useSideRail) SideRail(state)
+                        Column(Modifier.weight(1f).fillMaxHeight()) {
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                when (state.screen) {
+                                    Screen.Library -> LibraryScreen(state)
+                                    Screen.Search -> SearchScreen(state)
+                                    Screen.Music -> MusicScreen(state)
+                                    Screen.Settings -> SettingsScreen(state)
+                                    Screen.About -> AboutScreen(state)
+                                    Screen.Reader -> Unit
+                                }
                             }
-                        }
-                        if (state.player.currentTrack != null) {
-                            NowPlayingBar(state)
+                            if (state.player.currentTrack != null) {
+                                NowPlayingBar(state)
+                            }
+                            if (!useSideRail) BottomTabBar(state)
                         }
                     }
                 }
-            }
 
-            ToastOverlay(state)
+                ToastOverlay(state)
 
-            if (state.openingBook) {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(Color(0x33000000)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = colors.surfaceContainer,
-                        shadowElevation = 8.dp,
+                if (state.openingBook) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color(0x33000000)),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = colors.surfaceContainer,
+                            shadowElevation = 8.dp,
                         ) {
-                            CircularProgressIndicator(size = 22.dp, strokeWidth = 2.5.dp)
-                            Spacer(Modifier.width(14.dp))
-                            Text("正在获取详情与目录…", fontSize = 14.sp, color = colors.onSurface)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(size = 22.dp, strokeWidth = 2.5.dp)
+                                Spacer(Modifier.width(14.dp))
+                                Text("正在获取详情与目录…", fontSize = 14.sp, color = colors.onSurface)
+                            }
                         }
                     }
                 }
@@ -148,7 +155,7 @@ private fun SideRail(state: AppState) {
         Spacer(Modifier.height(26.dp))
 
         navItems.forEach { item ->
-            val selected = state.screen == item.screen
+            val selected = isNavSelected(state.screen, item.screen)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -206,6 +213,46 @@ private fun SideRail(state: AppState) {
         }
         Spacer(Modifier.height(8.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.dividerLine))
+    }
+}
+
+private fun isNavSelected(current: Screen, target: Screen): Boolean =
+    current == target || (target == Screen.Settings && current == Screen.About)
+
+/** 窗口窄于 840dp 时（平板竖屏 / 手机宽度 / 拉窄的 PC 窗口）切到底部标签栏，不再使用左侧栏。 */
+@Composable
+private fun BottomTabBar(state: AppState) {
+    val colors = MiuixTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(colors.surfaceContainer)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.dividerLine))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            navItems.forEach { item ->
+                val selected = isNavSelected(state.screen, item.screen)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) colors.tertiaryContainer else Color.Transparent)
+                        .clickable { state.navigate(item.screen) }
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = null,
+                        tint = if (selected) colors.primary else colors.onSurfaceVariantSummary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = item.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) colors.primary else colors.onSurface,
+                    )
+                }
+            }
+        }
     }
 }
 

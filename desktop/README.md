@@ -1,6 +1,6 @@
-# YGComic Desktop（PC 预览版）
+# YGComic Desktop（PC 预览版 0.2.0-preview）
 
-Windows 原生桌面端的最小可用版本，与 Android 端放在同一仓库并已并入根 Gradle 构建（`:desktop` 子模块），随主项目一起配置与检查。
+Windows 原生桌面端的最小可用版本，与 Android 端放在同一仓库并已并入根 Gradle 构建（`:desktop` 子模块），随主项目一起配置与检查；公共界面与自适应宽度规则从 `:shared` 模块共用。
 
 > 当前阶段只上传源码，不发布安装包 / Release。
 
@@ -10,6 +10,8 @@ Windows 原生桌面端的最小可用版本，与 Android 端放在同一仓库
 - **找书 + 小说阅读**：内置 Legado 书源聚合搜索 → 详情 → 目录 → 正文，章节上一章 / 下一章、字号调节、进度自动保存
 - **本地音乐**：选择音乐文件夹导入（mp3 / flac / wav / m4a / aac / ogg / opus）、播放 / 暂停 / 上一首 / 下一首 / 进度拖动、播完最后一首自动回到第一首
 - **设置**：Rust 引擎状态与 DLL 路径、数据目录、已接入书源列表、当前范围说明
+- **关于**：与 Android 共用 `:shared` 的澎湃风格彩虹渐变页（项目信息、参考与移植项目、主要开源依赖）
+- **自适应布局**：使用 `:shared` 的统一宽度断点（Compact < 600dp、Medium 600–839dp、Expanded ≥ 840dp）；宽屏显示左侧栏，窗口拉窄自动切到底部标签栏，与平板共用同一套规则；宽页面内容限宽居中
 
 ## 还没做
 
@@ -22,6 +24,7 @@ Windows 原生桌面端的最小可用版本，与 Android 端放在同一仓库
 | 层 | 实现 |
 | --- | --- |
 | 界面 | Kotlin + Compose Multiplatform Desktop 1.13.0 + Miuix Desktop 0.9.5-rc02 |
+| 共用层 | 根目录 `:shared`（Kotlin Multiplatform：Android + Desktop），先承载统一宽度断点 `AppWidth` 与彩虹关于页 `SharedAboutScreen` |
 | 书源引擎 | 直接复用仓库 `rust/source-engine`，编译为 Windows `source_engine.dll`，沿用原有 `Java_com_yg_comic_source_SourceEngine_*` JNI 导出 |
 | 书源数据 | 复用 Android 端 `app/src/main/assets/community_verified_sources.json`，构建时自动拷入桌面资源 |
 | 音频播放 | JavaFX Media（Windows 解码） |

@@ -1,5 +1,6 @@
 package com.yg.comic.ui.anime
 
+import com.yg.comic.shared.ui.AppBreakpoints
 import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.nav.core.NavKey
 
@@ -43,7 +44,7 @@ internal fun animeDirectEarlyReturn(openDirectlyToPlay: Boolean, shelfKey: Strin
  * 手机横屏（最短边仍 <600dp）保持单栏，避免转横屏时分支变化重建播放器；
  * 平板竖屏也不分栏（用户要求竖屏不分两边），只有横屏才左播放器 / 右信息。
  */
-internal const val ANIME_WIDE_MIN_DP = 600
+internal val ANIME_WIDE_MIN_DP: Int = AppBreakpoints.MediumMinWidth.value.toInt()
 internal const val ANIME_WIDE_PLAYER_WEIGHT = 0.6f
 internal const val ANIME_WIDE_CONTENT_WEIGHT = 0.4f
 internal fun animeIsLandscape(widthDp: Int, heightDp: Int): Boolean = widthDp > heightDp

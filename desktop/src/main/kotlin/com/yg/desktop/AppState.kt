@@ -32,6 +32,7 @@ sealed interface Screen {
     data object Search : Screen
     data object Music : Screen
     data object Settings : Screen
+    data object About : Screen
     data object Reader : Screen
 }
 

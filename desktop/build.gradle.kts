@@ -12,12 +12,13 @@ plugins {
 }
 
 group = "com.yg.comic.desktop"
-version = "0.1.0-preview"
+version = "0.2.0-preview"
 
 val javafxVersion = "21.0.13"
 val miuixVersion = "0.9.5-rc02"
 
 dependencies {
+    implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
     // Keep Miuix at the same version as the Android client.
     implementation("top.yukonga.miuix.kmp:miuix-ui-desktop:$miuixVersion")
