@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 rootProject.name = "YGComic"
 include(":app")
 include(":source-plugin")
+include(":desktop")
