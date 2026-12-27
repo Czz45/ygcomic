@@ -127,6 +127,9 @@ fun rememberStageCoverArt(context: Context, trackUri: String?, coverUrl: String?
         val loadedArt = withContext(Dispatchers.IO) {
             runCatching {
                 val remote = coverUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                val localCover = coverUrl?.takeIf {
+                    it.startsWith("file://") || it.startsWith("content://") || it.startsWith("/")
+                }
                 if (remote != null) {
                     val bytes = runCatching {
                         val req = Request.Builder()
@@ -135,6 +138,19 @@ fun rememberStageCoverArt(context: Context, trackUri: String?, coverUrl: String?
                             .build()
                         stageCoverHttp.newCall(req).execute().use { resp ->
                             if (resp.isSuccessful) resp.body?.bytes() else null
+                        }
+                    }.getOrNull()
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        decodeStageCoverPixels(bytes)?.let { return@runCatching it }
+                    }
+                } else if (localCover != null) {
+                    val bytes = runCatching {
+                        val uri = Uri.parse(localCover)
+                        when {
+                            uri.scheme == "file" -> uri.path?.let { java.io.File(it).readBytes() }
+                            uri.scheme == "content" ->
+                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            else -> java.io.File(localCover).readBytes()
                         }
                     }.getOrNull()
                     if (bytes != null && bytes.isNotEmpty()) {

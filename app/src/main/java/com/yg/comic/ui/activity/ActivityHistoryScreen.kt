@@ -124,7 +124,7 @@ fun ActivityHistoryScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        LargeTitle(title = "阅读与播放历史", onBack = onBack)
+        LargeTitle(title = "观看历史", onBack = onBack)
         if (allWorks.isEmpty()) {
             EmptyHistory()
             return@Column

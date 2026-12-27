@@ -88,7 +88,7 @@ fun ReadingStatsScreen(
     val ranked = remember(snapshot.works) { snapshot.works.filter { it.totalMs > 0L }.sortedByDescending { it.totalMs } }
 
     Column(Modifier.fillMaxSize()) {
-        LargeTitle(title = "阅读时长", onBack = onBack)
+        LargeTitle(title = "观看时长", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 30.dp),
@@ -172,7 +172,7 @@ private fun StatsSummaryCard(todayMs: Long, todayWorks: Int, totalMs: Long, stre
             .padding(18.dp),
     ) {
         Text(
-            "今日阅读 / 收听",
+            "今日观看 / 收听",
             fontSize = 12.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
@@ -419,7 +419,7 @@ private fun HeatmapCard(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                "单位：阅读 / 收听时长",
+                "单位：观看 / 收听时长（含听歌）",
                 fontSize = 11.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.8f),
             )

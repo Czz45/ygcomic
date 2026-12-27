@@ -567,7 +567,7 @@ private fun OnlineTrackRow(
                 .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
             contentAlignment = Alignment.Center,
         ) {
-            val cover = track.coverArt
+            val cover = MusicDownloadManager.coverModel(track)
             if (!cover.isNullOrBlank()) {
                 AsyncImage(
                     model = cover,

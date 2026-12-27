@@ -294,6 +294,11 @@ class BookRepository(context: Context) {
         db.musicTrackDao().clear()
     }
 
+    /** 封面/歌词侧车落盘后刷新内存曲目，让列表、通知栏和歌词页立刻读到本地封面。 */
+    suspend fun refreshMusicTracks() = withContext(Dispatchers.IO) {
+        db.refreshMusicTracks()
+    }
+
     /** 首次启动时灌入内置默认屏蔽池（库为空才灌，不覆盖用户自定义） */
     suspend fun ensureDefaultReplaceRules() = withContext(Dispatchers.IO) {
         if (db.replaceRuleDao().all().firstOrNull().isNullOrEmpty()) {

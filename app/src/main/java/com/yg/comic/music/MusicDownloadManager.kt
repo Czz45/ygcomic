@@ -39,6 +39,9 @@ object MusicDownloadManager {
     private val _states = MutableStateFlow<Map<String, MusicDownloadState>>(emptyMap())
     val states: StateFlow<Map<String, MusicDownloadState>> = _states.asStateFlow()
 
+    private val backfillAttempted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val coverExts = setOf("jpg", "jpeg", "png", "webp")
+
     fun normalizeHash(hash: String): String =
         hash.trim().lowercase().filter { it.isLetterOrDigit() }
 
@@ -48,8 +51,68 @@ object MusicDownloadManager {
     private fun fileName(trackUri: String): String =
         runCatching { Uri.parse(trackUri).lastPathSegment }.getOrNull().orEmpty()
 
-    private fun hashOfTrack(trackUri: String): String =
-        normalizeHash(fileName(trackUri).substringBeforeLast('.', fileName(trackUri)))
+    private fun hashOfTrack(trackUri: String): String {
+        val name = fileName(trackUri)
+        return normalizeHash(name.substringBeforeLast('.', name))
+    }
+
+    /** 下载音频的本地文件；只有 file:// 的下载曲目才有同目录封面/歌词侧车文件。 */
+    private fun audioFileOf(trackUri: String): File? {
+        val u = runCatching { Uri.parse(trackUri) }.getOrNull() ?: return null
+        if (u.scheme != "file") return null
+        return u.path?.takeIf { it.isNotBlank() }?.let(::File)
+    }
+
+    private fun baseNameOf(trackUri: String): String =
+        audioFileOf(trackUri)?.nameWithoutExtension?.takeIf { it.isNotBlank() }
+            ?: fileName(trackUri).substringBeforeLast('.', fileName(trackUri))
+
+    /** 本地封面侧车文件：与音频同目录的 `<hash>.jpg|jpeg|png|webp`。 */
+    fun sidecarCoverFile(trackUri: String): File? {
+        val audio = audioFileOf(trackUri) ?: return null
+        val dir = audio.parentFile ?: return null
+        val base = audio.nameWithoutExtension
+        if (base.isBlank() || !dir.isDirectory) return null
+        return dir.listFiles()
+            ?.filter { f -> f.isFile && f.length() > 0L && f.extension.lowercase() in coverExts && f.nameWithoutExtension == base }
+            ?.sortedBy { f -> coverExts.indexOf(f.extension.lowercase()) }
+            ?.firstOrNull()
+    }
+
+    /** 本地歌词侧车文件：与音频同目录的 `<hash>.lrc`。 */
+    fun sidecarLyricFile(trackUri: String): File? {
+        val audio = audioFileOf(trackUri) ?: return null
+        val dir = audio.parentFile ?: return null
+        val base = audio.nameWithoutExtension
+        if (base.isBlank()) return null
+        return File(dir, "$base.lrc").takeIf { it.isFile && it.length() > 0L }
+    }
+
+    fun sidecarCoverUri(trackUri: String): String? =
+        sidecarCoverFile(trackUri)?.let { Uri.fromFile(it).toString() }
+
+    /** 曲目封面模型：内存里的封面优先，下载到本地的曲目回退到同目录封面文件。 */
+    fun coverModel(track: MusicTrackEntity): String? {
+        track.coverArt?.takeIf { it.isNotBlank() }?.let { return it }
+        if (track.folderUri == FOLDER) sidecarCoverUri(track.trackUri)?.let { return it }
+        return null
+    }
+
+    private suspend fun fetchLyricToFile(
+        client: KugouConceptClient,
+        song: KugouSong,
+        dir: File,
+        base: String,
+    ): Boolean {
+        if (base.isBlank()) return false
+        val text = runCatching { client.lyricText(song) }.getOrNull()?.trim().orEmpty()
+        if (text.isBlank()) return File(dir, "$base.lrc").let { it.isFile && it.length() > 0L }
+        return runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            File(dir, "$base.lrc").writeText(text, Charsets.UTF_8)
+            true
+        }.getOrDefault(false)
+    }
 
     private fun findExistingFile(context: Context, hash: String): File? {
         val dir = downloadDir(context)
@@ -113,13 +176,19 @@ object MusicDownloadManager {
                     return@launch
                 }
                 var lastPct = -1
-                val dest = KugouConceptClient.get(appContext)
-                    .downloadSongToFile(song, downloadDir(appContext), hash) { pct ->
+                val dir = downloadDir(appContext)
+                val client = KugouConceptClient.get(appContext)
+                val dest = client
+                    .downloadSongToFile(song, dir, hash) { pct ->
                         if (pct != lastPct) {
                             lastPct = pct
                             _states.update { it + (hash to MusicDownloadState.Downloading(pct)) }
                         }
                     }
+                // 音频落盘后顺手补封面和歌词；单个失败不影响音频可用。
+                val base = dest.nameWithoutExtension
+                val lyricOk = fetchLyricToFile(client, song, dir, base)
+                val coverOk = runCatching { client.downloadCoverToFile(song, dir, base) != null }.getOrDefault(false)
                 val uriText = Uri.fromFile(dest).toString()
                 val fresh = repo.musicTracksSnapshot()
                 fresh.filter {
@@ -140,9 +209,16 @@ object MusicDownloadManager {
                             )
                         )
                     )
+                } else {
+                    repo.refreshMusicTracks()
                 }
                 _states.update { it + (hash to MusicDownloadState.Done) }
-                toast(appContext, "已下载：${song.title}，可在资源库「音乐」离线播放")
+                val savedParts = buildList {
+                    if (coverOk) add("封面")
+                    if (lyricOk) add("歌词")
+                }
+                val detail = if (savedParts.isNotEmpty()) "（已保存${savedParts.joinToString("、")}）" else "（封面/歌词暂未取到）"
+                toast(appContext, "已下载：${song.title}$detail，可在资源库「音乐」离线播放")
             } catch (e: Throwable) {
                 Log.w("MusicDownload", "download failed: ${song.title}", e)
                 runCatching { deleteFilesFor(appContext, hash) }
@@ -158,6 +234,50 @@ object MusicDownloadManager {
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    /**
+     * 旧版下载曲目只存了音频；进入本地音乐列表时对缺封面/歌词的已下载曲目补拉一次。
+     * 按文件 hash 匹配酷狗搜索结果，匹配不到就跳过，绝不拿同名歌曲硬套。
+     */
+    fun backfillMissing(context: Context, repo: BookRepository, tracks: List<MusicTrackEntity>) {
+        val appContext = context.applicationContext
+        val todo = tracks.filter { t ->
+            t.folderUri == FOLDER &&
+                hashOfTrack(t.trackUri).isNotBlank() &&
+                (sidecarCoverFile(t.trackUri) == null || sidecarLyricFile(t.trackUri) == null)
+        }.filter { backfillAttempted.add(hashOfTrack(it.trackUri)) }
+        if (todo.isEmpty()) return
+        scope.launch {
+            val client = KugouConceptClient.get(appContext)
+            val dir = downloadDir(appContext)
+            var changed = false
+            for (track in todo) {
+                try {
+                    val hash = hashOfTrack(track.trackUri)
+                    val base = baseNameOf(track.trackUri)
+                    if (base.isBlank()) continue
+                    val keyword = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
+                    if (keyword.isBlank()) continue
+                    val found = runCatching { client.search(keyword, page = 1, pageSize = 10).songs }.getOrNull().orEmpty()
+                    val song = found.firstOrNull { normalizeHash(it.hash) == hash } ?: continue
+                    val full = song.copy(
+                        title = track.title.ifBlank { song.title },
+                        artist = track.artist.ifBlank { song.artist },
+                        durationMs = if (song.durationMs > 0L) song.durationMs else track.durationMs,
+                    )
+                    if (sidecarCoverFile(track.trackUri) == null &&
+                        runCatching { client.downloadCoverToFile(full, dir, base) != null }.getOrDefault(false)
+                    ) changed = true
+                    if (sidecarLyricFile(track.trackUri) == null && fetchLyricToFile(client, full, dir, base)) {
+                        changed = true
+                    }
+                } catch (_: Throwable) {
+                    // 单曲补拉失败不影响其他曲目与播放
+                }
+            }
+            if (changed) runCatching { repo.refreshMusicTracks() }
         }
     }
 

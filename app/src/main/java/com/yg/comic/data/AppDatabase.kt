@@ -430,11 +430,18 @@ class AppDatabase private constructor(context: Context) {
         cGet(this, "chapterTitle"), cInt(this, "charOffset"), cGet(this, "snippet"),
         cLong(this, "createdAt"),
     )
-    private fun Cursor.toMusicTrack() = MusicTrackEntity(
-        cLong(this, "id"), cGet(this, "folderUri"), cGet(this, "trackUri"),
-        cGet(this, "title"), cGet(this, "artist"), cLong(this, "durationMs"),
-        cInt(this, "sortIndex"),
-    )
+    private fun Cursor.toMusicTrack(): MusicTrackEntity {
+        val folder = cGet(this, "folderUri")
+        val uri = cGet(this, "trackUri")
+        return MusicTrackEntity(
+            cLong(this, "id"), folder, uri,
+            cGet(this, "title"), cGet(this, "artist"), cLong(this, "durationMs"),
+            cInt(this, "sortIndex"),
+            coverArt = if (folder == com.yg.comic.music.MusicDownloadManager.FOLDER) {
+                com.yg.comic.music.MusicDownloadManager.sidecarCoverUri(uri)
+            } else null,
+        )
+    }
 
     private fun bookCv(e: BookEntity) = ContentValues().apply {
         if (e.id != 0L) put("id", e.id)
@@ -538,6 +545,8 @@ class AppDatabase private constructor(context: Context) {
     fun replaceRuleDao(): ReplaceRuleDao = replaceRuleDaoImpl
     fun bookmarkDao(): BookmarkDao = bookmarkDaoImpl
     fun musicTrackDao(): MusicTrackDao = musicTrackDaoImpl
+    /** 重新从库里加载音乐曲目：下载侧车封面/歌词落盘后刷新内存里的 coverArt。 */
+    fun refreshMusicTracks() = reload("music_tracks")
 
     inner class BookDaoImpl : BookDao {
         override fun allBooks(): Flow<List<BookEntity>> =

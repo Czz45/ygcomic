@@ -59,6 +59,11 @@ import com.yg.comic.data.SettingsStore
 import com.yg.comic.ui.shelf.ShelfScreen
 import com.yg.comic.ui.shelf.ShelfViewModel
 import com.yg.comic.ui.home.HomeScreen
+import com.yg.comic.ui.settings.AboutScreen
+import com.yg.comic.ui.settings.AppearanceDataSettingsScreen
+import com.yg.comic.ui.settings.ComicSrSettingsScreen
+import com.yg.comic.ui.settings.ContentSourceSettingsScreen
+import com.yg.comic.ui.settings.ReadingSettingsScreen
 import com.yg.comic.ui.settings.SettingsScreen
 import com.yg.comic.ui.settings.TtsSettingsScreen
 import com.yg.comic.ui.reader.ReaderScreen
@@ -378,6 +383,31 @@ fun AppRoot(store: SettingsStore) {
                     WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
                 )) {
                     SettingsScreen(repo, store, navController, bottomClearance = shelfBottomClearance)
+                }
+            }
+            composable("settings_content") {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    ContentSourceSettingsScreen(repo, store, navController)
+                }
+            }
+            composable("settings_reading") {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    ReadingSettingsScreen(repo, store, navController)
+                }
+            }
+            composable("settings_sr") {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    ComicSrSettingsScreen(store, navController)
+                }
+            }
+            composable("settings_appearance") {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    AppearanceDataSettingsScreen(repo, store, navController)
+                }
+            }
+            composable("settings_about") {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)) {
+                    AboutScreen(repo, store, navController)
                 }
             }
             composable(

@@ -356,6 +356,45 @@ class KugouConceptClient private constructor(context: Context) {
         }
     }
 
+    /** 下载歌曲封面到同目录 `<baseName>.jpg|png|webp`，失败返回 null（不挡音频下载）。 */
+    suspend fun downloadCoverToFile(song: KugouSong, destDir: File, baseName: String): File? =
+        withContext(Dispatchers.IO) {
+            val url = song.coverUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?: return@withContext null
+            if (!destDir.exists() && !destDir.mkdirs()) return@withContext null
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", defaultUa)
+                    .get()
+                    .build()
+                http.newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val body = resp.body ?: return@withContext null
+                    val bytes = body.bytes()
+                    if (bytes.isEmpty()) return@withContext null
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    val ext = when {
+                        ct.contains("png") -> "png"
+                        ct.contains("webp") -> "webp"
+                        else -> "jpg"
+                    }
+                    destDir.listFiles()?.forEach { f ->
+                        if (f.name.startsWith("$baseName.") &&
+                            f.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
+                        ) {
+                            runCatching { f.delete() }
+                        }
+                    }
+                    val dest = File(destDir, "$baseName.$ext")
+                    dest.writeBytes(bytes)
+                    dest.takeIf { it.length() > 0L }
+                }
+            } catch (e: Throwable) {
+                null
+            }
+        }
+
     private fun guessAudioExt(url: String, contentType: String?): String {
         val clean = url.substringBefore('?').substringBefore('#')
         val lastSeg = clean.substringAfterLast('/')

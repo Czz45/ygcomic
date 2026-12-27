@@ -228,6 +228,23 @@ class LyricRepository(private val context: Context) {
         val base = LyricMatch.localBaseName(seg)
         if (base.isEmpty()) return LocalLookupResult(null, "local_nofile")
 
+        // (0) 应用私有目录的下载曲目：file:// 同目录 <hash>.lrc 直接读，不走 SAF。
+        if (u.scheme == "file") {
+            val audio = u.path?.takeIf { it.isNotBlank() }?.let(::File)
+            val dir = audio?.parentFile
+            if (audio != null && dir != null && dir.isDirectory) {
+                val candidates = dir.listFiles { f -> f.isFile && f.name.endsWith(".lrc", ignoreCase = true) }
+                    ?.toList().orEmpty()
+                val best = candidates.firstOrNull { it.name.equals("$base.lrc", ignoreCase = true) }
+                    ?: candidates.maxByOrNull { LyricMatch.localLrcMatchLevel(base, it.name, artist) }
+                        ?.takeIf { LyricMatch.localLrcMatchLevel(base, it.name, artist) > 0 }
+                val text = best?.let { f ->
+                    runCatching { LyricMatch.decodeLocalLrc(f.readBytes()) }.getOrNull()
+                }?.takeIf { it.isNotBlank() }
+                if (text != null) return LocalLookupResult(text, "file_sibling")
+            }
+        }
+
         // (a) 同目录优先（document uri 的父目录）
         val siblings = runCatching { listSiblingDocs(u) }.getOrNull() ?: emptyList()
         val direct = pickBest(siblings, base, artist)

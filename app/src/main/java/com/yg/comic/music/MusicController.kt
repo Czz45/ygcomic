@@ -171,10 +171,10 @@ class MusicController private constructor(private val appContext: Context) {
         val now = SystemClock.elapsedRealtime()
         val delta = (now - mark).coerceAtLeast(0L)
         if (delta >= 1_000L) {
-            // 只有听书计入「阅读/收听时长」；本地音乐只记播放历史，不污染阅读统计。
-            activityWorkFor(_state.value.current)?.takeIf { it.kind == ActivityKind.AUDIOBOOK }?.let {
-                activityStore.addActiveTime(it, delta)
-            }
+            // 听书与音乐实际出声时都计入「阅读/观看/收听时长」；暂停/切歌/停止按真实播放区间结算。
+            activityWorkFor(_state.value.current)
+                ?.takeIf { it.kind == ActivityKind.AUDIOBOOK || it.kind == ActivityKind.MUSIC }
+                ?.let { activityStore.addActiveTime(it, delta) }
         }
     }
 
@@ -186,7 +186,7 @@ class MusicController private constructor(private val appContext: Context) {
             openedWorkKey = work.workKey
             activityStore.recordOpen(work)
         }
-        listenMarkMs = if (work.kind == ActivityKind.AUDIOBOOK) {
+        listenMarkMs = if (work.kind == ActivityKind.AUDIOBOOK || work.kind == ActivityKind.MUSIC) {
             if (listenMarkMs == 0L) SystemClock.elapsedRealtime() else listenMarkMs
         } else 0L
     }
@@ -198,9 +198,9 @@ class MusicController private constructor(private val appContext: Context) {
         val now = SystemClock.elapsedRealtime()
         val delta = now - mark
         if (delta >= 10_000L) {
-            activityWorkFor(_state.value.current)?.takeIf { it.kind == ActivityKind.AUDIOBOOK }?.let {
-                activityStore.addActiveTime(it, delta)
-            }
+            activityWorkFor(_state.value.current)
+                ?.takeIf { it.kind == ActivityKind.AUDIOBOOK || it.kind == ActivityKind.MUSIC }
+                ?.let { activityStore.addActiveTime(it, delta) }
             listenMarkMs = now
         }
     }

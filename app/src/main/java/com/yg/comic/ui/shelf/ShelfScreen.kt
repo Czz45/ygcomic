@@ -277,8 +277,8 @@ internal fun ShelfScreen(
                     }
                 },
                 actions = {
-                    GlassIconButton(onClick = { nav.navigate("tts_settings") }) {
-                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = "朗读设置")
+                    GlassIconButton(onClick = { nav.navigate("activity_history") { launchSingleTop = true } }) {
+                        Icon(Icons.Filled.History, contentDescription = "观看历史")
                     }
                     Spacer(Modifier.width(6.dp))
                     if (!musicOnly) {
