@@ -1,8 +1,8 @@
 {
-  "size": 55746406,
-  "version": "0.2.1",
-  "code": 409,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.1/YGComic-0.2.1-release.apk",
-  "sha256": "45ab71d72679a49096c9de4d23bae2f0c66b13ec155f0f8b2881cc5534b7365a",
-  "notes": "YGComic 0.2.1 测试版\n\n- 基于 feat/kmp-phase1 的本地工作树构建（基线 commit 4374bde93344d8557045f16c5e02cd50aae4353c，含未提交的 409/0.2.1 版本与本地改动）；本 tag 仅用于承载 APK 资产，不代表对应源码已提交到该 commit。\n- 包名 com.yg.comic.debug，versionCode 409，versionName 0.2.1，与 0.2.0 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 497 项单元测试通过。\n- 本包不含随后针对「历史记录错跳 / 听书恢复」的修复，下一测试包另行提供。\n"
+  "size": 55762790,
+  "version": "0.2.2",
+  "code": 410,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.2/YGComic-0.2.2-release.apk",
+  "sha256": "d02ec4f8cb44f4b26cb35aaebe1b0a49e73083147d8448de395182d9652e4c26",
+  "notes": "YGComic 0.2.2 测试版\n\n- 基于 feat/kmp-phase1 的本地工作树构建（基线 commit 4374bde93344d8557045f16c5e02cd50aae4353c，含未提交的 0.2.2 版本与历史记录修复）；本 tag 仅用于承载 APK 资产，不代表对应源码已提交到该 commit。\n- 包名 com.yg.comic.debug，versionCode 410，versionName 0.2.2，与 0.2.0/0.2.1 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 修复观看历史类型串台：历史记录按 (kind, workKey) 区分，点听书进入听书并恢复到原书/原章节/毫秒进度，点音乐进入对应曲目，漫画/小说/短剧/番剧分别回到对应入口。\n- 445 项单元测试通过（87 个测试套件，:app:testDebugUnitTest）。\n- APK SHA-256：d02ec4f8cb44f4b26cb35aaebe1b0a49e73083147d8448de395182d9652e4c26。"
 }
