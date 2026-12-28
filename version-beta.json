@@ -1,8 +1,8 @@
 {
-  "size": 55648102,
-  "version": "0.1.405",
-  "code": 405,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.1.405/YGComic-0.1.405-release.apk",
-  "sha256": "7a00bbc3ff3982f5d8239f4a5cbfb7ac0ff596de7e58dab24e48b1996fac0e2b",
-  "notes": "0.1.405 测试版\n\n- 资源库顶部标签调整：把「音乐」挪到「全部」前面，并在两者之间加一条竖向分隔符；首页分类保持「小说/听书/漫画/短剧/番剧/音乐」不变\n- 音乐首页推荐歌单/电台列表与酷狗搜索结果都新增下载按钮：点击下载 128K 音频到应用私有目录，按实际音频格式保留扩展名\n- 下载过程按钮显示百分比，完成后变为对勾；失败显示红色重试图标并提示原因\n- 下载完成自动写入本地音乐库，资源库「音乐」标签可离线播放；单删或清空时同步清理已下载的本地音频文件\n- 未登录酷狗概念版时点击下载会提示先扫码登录\n\n"
+  "size": 55746406,
+  "version": "0.2.1",
+  "code": 409,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.1/YGComic-0.2.1-release.apk",
+  "sha256": "45ab71d72679a49096c9de4d23bae2f0c66b13ec155f0f8b2881cc5534b7365a",
+  "notes": "YGComic 0.2.1 测试版\n\n- 基于 feat/kmp-phase1 的本地工作树构建（基线 commit 4374bde93344d8557045f16c5e02cd50aae4353c，含未提交的 409/0.2.1 版本与本地改动）；本 tag 仅用于承载 APK 资产，不代表对应源码已提交到该 commit。\n- 包名 com.yg.comic.debug，versionCode 409，versionName 0.2.1，与 0.2.0 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 497 项单元测试通过。\n- 本包不含随后针对「历史记录错跳 / 听书恢复」的修复，下一测试包另行提供。\n"
 }
