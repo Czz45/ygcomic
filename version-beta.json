@@ -1,8 +1,8 @@
 {
   "size": 55713439,
-  "version": "0.2.5",
-  "code": 413,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.5/YGComic-0.2.5-release.apk",
-  "sha256": "ca2b0acbeef81ac9b7e9b4933543449c429e9c5d8e0897f65551cbced41faa2d",
-  "notes": "YGComic 0.2.5 测试版\n\n- 听书播放页改版：顶部用封面柔焦背景，封面缩小居中，控制区集中，减少原来“书籍详情页”的堆叠感。\n- 书名下方原来源名改为当前章节名，点章节名可直接打开目录；主界面不再常驻章节列表。\n- 主控制改为「上一章 / 后退 15 秒 / 播放暂停 / 前进 15 秒 / 下一章」，倍速改为小胶囊弹窗选择，目录缩成单独的「目录」小按钮。\n- 目录改为底部抽屉，内部每 50 章一段（如 1-50、51-100…），打开自动定位当前章所在段，只渲染当前段最多 50 章；几百上千章的书不再铺成一条超长列表，保留“定位当前”。\n- 包名 com.yg.comic.debug，versionCode 413，versionName 0.2.5，与 0.2.0~0.2.4 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 454 项单元测试通过（89 个测试套件，:app:testDebugUnitTest）。\n- APK SHA-256：ca2b0acbeef81ac9b7e9b4933543449c429e9c5d8e0897f65551cbced41faa2d。"
+  "version": "0.2.6",
+  "code": 414,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.6/YGComic-0.2.6-release.apk",
+  "sha256": "dd6645e0c6eb136328881b46f8da0d90f4f9635d59500670524dbf029b6ef437",
+  "notes": "YGComic 0.2.6 测试版\n\n- 听书播放页按真机反馈调整纵向布局：封面从固定 212dp 改为随屏幕高度自适应放大（手机竖屏约 280dp，上限 340dp；矮屏/横屏自动收紧并保留滚动）。\n- 修复原来控制区挤在上半屏、下方空一大块的问题：封面、书名、当前章节、进度条、五键控制、倍速/目录胶囊按剩余高度均匀分布，底部保留正常安全留白。\n- 保留 0.2.5 的章节名替代来源名、目录小按钮、50 章分段目录抽屉与倍速弹窗。\n- 包名 com.yg.comic.debug，versionCode 414，versionName 0.2.6，与 0.2.0~0.2.5 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 454 项单元测试通过（89 个测试套件，:app:testDebugUnitTest）。\n- APK SHA-256：dd6645e0c6eb136328881b46f8da0d90f4f9635d59500670524dbf029b6ef437。"
 }
