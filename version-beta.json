@@ -1,8 +1,8 @@
 {
-  "size": 55697055,
-  "version": "0.2.3",
-  "code": 411,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.3/YGComic-0.2.3-release.apk",
-  "sha256": "bac0c6eccabf56e2c28fd5986cbd683244e41cdafa17e46370816913ccaaca38",
-  "notes": "YGComic 0.2.3 测试版\n\n- 修复版本号比较错误：改为把主、次、修版本逐段按数值比较，修复 0.1.407 被误判为高于 0.2.2/0.2.3、导致检查更新一直提示「已是最新版本」的问题；补充了 0.2.2 > 0.1.407、0.2.10 > 0.2.2 等单元测试。\n- 修复 version-beta.json 清单兜底解析：兼容 size（字节）字段，走清单通道时更新弹窗不再显示 0.0 MB。\n- 注意：0.1.4xx 及更早的包内置比较逻辑有误，无法通过应用内检查发现本版本，需要手动安装一次；安装 0.2.3 后后续更新检测恢复正常。\n- 基于 feat/kmp-phase1 的本地工作树构建（基线 commit 4374bde93344d8557045f16c5e02cd50aae4353c，含未提交的 0.2.3 版本与更新修复）；本 tag 仅用于承载 APK 资产，不代表对应源码已提交到该 commit。\n- 包名 com.yg.comic.debug，versionCode 411，versionName 0.2.3，与 0.2.0/0.2.1/0.2.2 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 450 项单元测试通过（88 个测试套件，:app:testDebugUnitTest）。\n- APK SHA-256：bac0c6eccabf56e2c28fd5986cbd683244e41cdafa17e46370816913ccaaca38。"
+  "size": 55713439,
+  "version": "0.2.4",
+  "code": 412,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.4/YGComic-0.2.4-release.apk",
+  "sha256": "b99b771c27ba6a7ee90c5243874d1b54637d52ddf3188678916764a7b3979053",
+  "notes": "YGComic 0.2.4 测试版\n\n- 修复「观看历史 → 听书」点击无反应：临时听书（番茄听书等未加入书架的在线听书记录）之前被导航解析器直接忽略；现在会解析为临时听书并进入听书播放页，按历史记录的当前章节标题恢复到上次听到的那章。\n- 临时听书来源现在会缓存在应用私有目录（filesDir/temp_read）：App 重启后仍可从历史直接恢复播放，不需要重新去搜索或加入书架。\n- 旧版本产生的历史记录没有缓存来源数据：点击会提示「听书来源已失效，按书名重新搜索」并跳到听书搜索页兜底，不再静默无反应；在 0.2.4 中重新从详情页点一次开始听书后，后续即可直接回跳。\n- 修复冷启动后没有迷你播放器圆钮时，从历史或音乐记录进入听书/歌词页会被圆形转场裁成小圆的问题：没有圆钮起点时改为整页直接显示。\n- 包名 com.yg.comic.debug，versionCode 412，versionName 0.2.4，与 0.2.0~0.2.3 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 451 项单元测试通过（88 个测试套件，:app:testDebugUnitTest）。\n- APK SHA-256：b99b771c27ba6a7ee90c5243874d1b54637d52ddf3188678916764a7b3979053。"
 }
