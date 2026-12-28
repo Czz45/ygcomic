@@ -1,8 +1,8 @@
 {
-  "size": 55713439,
-  "version": "0.2.6",
-  "code": 414,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.6/YGComic-0.2.6-release.apk",
-  "sha256": "dd6645e0c6eb136328881b46f8da0d90f4f9635d59500670524dbf029b6ef437",
-  "notes": "YGComic 0.2.6 测试版\n\n- 听书播放页按真机反馈调整纵向布局：封面从固定 212dp 改为随屏幕高度自适应放大（手机竖屏约 280dp，上限 340dp；矮屏/横屏自动收紧并保留滚动）。\n- 修复原来控制区挤在上半屏、下方空一大块的问题：封面、书名、当前章节、进度条、五键控制、倍速/目录胶囊按剩余高度均匀分布，底部保留正常安全留白。\n- 保留 0.2.5 的章节名替代来源名、目录小按钮、50 章分段目录抽屉与倍速弹窗。\n- 包名 com.yg.comic.debug，versionCode 414，versionName 0.2.6，与 0.2.0~0.2.5 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 454 项单元测试通过（89 个测试套件，:app:testDebugUnitTest）。\n- APK SHA-256：dd6645e0c6eb136328881b46f8da0d90f4f9635d59500670524dbf029b6ef437。"
+  "size": 55729823,
+  "version": "0.2.7",
+  "code": 415,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.7/YGComic-0.2.7-release.apk",
+  "sha256": "a9d3fe0e5a1a8ba749db03a86b78b71aab36f8340c7a65833e99985bb01b1cb5",
+  "notes": "YGComic 0.2.7 测试版\n\n- 关于页彩虹渐变改为铺满整页：粉/紫/蓝/淡桃柔光从顶部延伸到底部，不再在头部淡回白底；Miuix 本身没有现成关于页或整页渐变组件，仍在共享模块手绘。\n- 听书页面新增「定时关闭」胶囊：可选关闭 / 5 / 15 / 30 / 60 分钟，到点自动暂停并保留进度，退出页面后计时仍生效。\n- 听书右上角新增三个点入口：里面是「音量增幅」，用系统 LoudnessEnhancer 支持 0~12 dB 实时调节并记住设置。\n- 修复听书进度老错：不再在加载中写入临时 0 覆盖旧进度，不再由页面每 2 秒无序并发写库；改由播放内核在准备完成、播放中每秒、暂停、拖动进度、切章和停止时，经单线程队列严格按顺序落库，退出听书页后台播放也会继续保存。\n- 包名 com.yg.comic.debug，versionCode 415，versionName 0.2.7，与 0.2.0~0.2.6 相同调试签名（SHA-1 a2c239a1f2c884ed72914e677442a23aaee9cf97），可直接覆盖安装、不丢用户数据。\n- 458 项单元测试通过（90 个测试套件，:app:testDebugUnitTest），新增 4 项听书进度过滤与串行写入测试。\n- APK SHA-256：a9d3fe0e5a1a8ba749db03a86b78b71aab36f8340c7a65833e99985bb01b1cb5。"
 }
