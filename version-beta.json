@@ -1,8 +1,8 @@
 {
-  "size": 56303432,
-  "version": "0.2.17",
-  "code": 425,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.17/YGComic-0.2.17-release.apk",
-  "sha256": "bcff5d69477f46304861fe2d79a873314ce988eccbbd98efb37b721badffa21c",
-  "notes": "0.2.17 测试版\n\n- 听书后台保活加强：播放/加载期间持有 CPU WakeLock + WiFi 锁，MediaPlayer 设置 wake mode 和音频属性，熄屏或切后台不再卡住\n- 每章准备完成后在播放内核里后台预取下一章，解析出的音频直链做 5 分钟短缓存；下一章临时失败会自动退避重试 3 次，播完不再停在下一集门口\n- 暂停后通知保持常驻；服务被系统回收重建时自动恢复上次听书会话，通知栏保留，点播放从上次位置继续"
+  "size": 56422216,
+  "version": "0.2.18",
+  "code": 426,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.18/YGComic-0.2.18-release.apk",
+  "sha256": "93bbb0369de068cd02c29c5bd14c2c1c86149724bbda2ca6473c8f0fe1ef5d99",
+  "notes": "0.2.18 测试版\n\n- 短剧支持多季：详情页和播放页都能切换前后季，不用再自己翻找第一季\n- 重做短剧选集：按 50 集分段 + 5 列数字网格，播放页新增选集抽屉并自动定位当前集\n- 短剧播放改为抖音式竖向整页跟手翻页（VerticalPager），松手落定自动切集，当前集播完自动滑到下一集\n- 音乐播放队列持久化：记住上次队列、当前曲目、循环模式、倍速、电台关键词和播放位置，下次启动迷你播放器仍在，点播放从原位置继续\n- 小说阅读自动衔接下一章：翻页模式及时补抓下一章首屏，滚动模式在章末拼接下一章段落，滚过去自动切章，不再必须手动切"
 }
