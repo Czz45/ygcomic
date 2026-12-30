@@ -1,8 +1,8 @@
 {
   "size": 56438600,
-  "version": "0.2.21",
-  "code": 429,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.21/YGComic-0.2.21-release.apk",
-  "sha256": "852f4bb31a73b70b754b03e04bd0d4a6d4da6b772836e72835e4cc839469bf24",
-  "notes": "0.2.21 测试版\n\n- 短剧详情页选集同步新版样式：蓝色实心 = 看过，浅灰 = 未看过，返回详情页自动刷新看过状态\n- 短剧详情页季切换改成短胶囊（第1季 / 第2季），白底细描边选中，不再用整行剧名大蓝条\n- 播放页选集抽屉里未看过卡片改成深色半透明底，不再用刺眼的纯白底；看过仍为蓝色，当前集描边"
+  "version": "0.2.22",
+  "code": 430,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.22/YGComic-0.2.22-release.apk",
+  "sha256": "08999d6c11575ceef8721a2ed103d49af1a8e8fed162a4b7de5b2a37aa0eaf6f",
+  "notes": "0.2.22 测试版\n\n- 统一页面切换动画：普通页面进入时整页从右往左滑入，旧页轻微左移垫底；返回时反向滑回\n- 短剧播放页也改走统一整页滑入转场\n- 保留封面放大 / 共享元素、阅读页、音乐和听书单层壳展开等专属转场\n- 底部 Tab 之间保持轻淡入淡出，不整页横滑"
 }
