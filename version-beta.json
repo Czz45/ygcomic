@@ -1,8 +1,8 @@
 {
-  "size": 56287048,
-  "version": "0.2.16",
-  "code": 424,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.16/YGComic-0.2.16-release.apk",
-  "sha256": "51824d18c62b6175bae523e26da4e8cce6c9e3142995c0360f13fb24aa2f4ea3",
-  "notes": "0.2.16 测试版\n\n- 修复听书进度总是从 0 秒开始：临时听书队列 tag 固定，恢复点读写用同一个 key，不再读 temp:0、写 temp:<hash>\n- 书架听书优先读取最新恢复点；未入书架时听过的临时进度在加入书架后自动接续\n- 已加入书架的听书在详情页点开始阅读/章节时直接进书架书播放器，不再另建临时副本导致进度分裂\n- 听书播放页启动直接读取最新章号与毫秒位置，避免首次组合拿到 0 覆盖进度"
+  "size": 56303432,
+  "version": "0.2.17",
+  "code": 425,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.17/YGComic-0.2.17-release.apk",
+  "sha256": "bcff5d69477f46304861fe2d79a873314ce988eccbbd98efb37b721badffa21c",
+  "notes": "0.2.17 测试版\n\n- 听书后台保活加强：播放/加载期间持有 CPU WakeLock + WiFi 锁，MediaPlayer 设置 wake mode 和音频属性，熄屏或切后台不再卡住\n- 每章准备完成后在播放内核里后台预取下一章，解析出的音频直链做 5 分钟短缓存；下一章临时失败会自动退避重试 3 次，播完不再停在下一集门口\n- 暂停后通知保持常驻；服务被系统回收重建时自动恢复上次听书会话，通知栏保留，点播放从上次位置继续"
 }
