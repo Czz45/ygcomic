@@ -1,8 +1,8 @@
 {
-  "size": 56438600,
-  "version": "0.2.22",
-  "code": 430,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.22/YGComic-0.2.22-release.apk",
-  "sha256": "08999d6c11575ceef8721a2ed103d49af1a8e8fed162a4b7de5b2a37aa0eaf6f",
-  "notes": "0.2.22 测试版\n\n- 统一页面切换动画：普通页面进入时整页从右往左滑入，旧页轻微左移垫底；返回时反向滑回\n- 短剧播放页也改走统一整页滑入转场\n- 保留封面放大 / 共享元素、阅读页、音乐和听书单层壳展开等专属转场\n- 底部 Tab 之间保持轻淡入淡出，不整页横滑"
+  "size": 56454984,
+  "version": "0.2.23",
+  "code": 431,
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.23/YGComic-0.2.23-release.apk",
+  "sha256": "da3884181fab74d4f05d4e8914b6acc7faf5be143006c94c006b1398dfba77c5",
+  "notes": "0.2.23 测试版\n\n- 普通页面进入改为圆角卡片从右往左滑入，带轻微投影，旧页面同步压黑\n- 返回时旧页面遮罩随滑动退去，恢复为整屏页面\n- 保留封面放大 / 共享元素、阅读页、音乐和听书单层壳展开等专属转场，底部 Tab 仍为淡入淡出"
 }
