@@ -2,9 +2,7 @@
   "size": 56287048,
   "version": "0.2.16",
   "code": 424,
-  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.15/YGComic-0.2.15-release.apk",
-  "sha256": "166fefd15054420ab5886b3afae01105431dad50cbdee1fdc201ce618d2114f9",
-  "notes": "## YGComic 0.2.16 测试版\n\n- 修复听书进度总是从 0 开始：\n  - 临时听书（从历史/详情直接进入）队列标识在构造时固定，恢复点读写使用同一个 tag，不再按 temp:0 读、按 temp:<hash> 写。\n  - 书架听书优先读取最新恢复点；历史临时进度在加入书架后首次打开自动接入书架进度。\n  - 详情页已加入书架的听书点「开始阅读」或点章节时直接进入书架书播放器，不再另建临时副本导致进度分裂。\n  - 听书页启动直接读取 ViewModel 最新章号与毫秒位置，避免首次组合拿到 0 覆盖恢复进度。\n",
-  "versionName": "0.2.16",
-  "versionCode": 424
+  "apk": "https://github.com/Czz45/ygcomic/releases/download/ygcomic-v0.2.16/YGComic-0.2.16-release.apk",
+  "sha256": "51824d18c62b6175bae523e26da4e8cce6c9e3142995c0360f13fb24aa2f4ea3",
+  "notes": "0.2.16 测试版\n\n- 修复听书进度总是从 0 秒开始：临时听书队列 tag 固定，恢复点读写用同一个 key，不再读 temp:0、写 temp:<hash>\n- 书架听书优先读取最新恢复点；未入书架时听过的临时进度在加入书架后自动接续\n- 已加入书架的听书在详情页点开始阅读/章节时直接进书架书播放器，不再另建临时副本导致进度分裂\n- 听书播放页启动直接读取最新章号与毫秒位置，避免首次组合拿到 0 覆盖进度"
 }
